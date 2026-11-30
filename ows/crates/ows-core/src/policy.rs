@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Action taken when a policy rule matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,80 @@ pub enum PolicyRule {
     /// Deny typed data signing if `domain.verifyingContract` is not in the allowlist.
     /// Passes through for non-typed-data signing operations.
     AllowedTypedDataContracts { contracts: Vec<String> },
+
+    /// Limit what an API key may sign on NEAR (`near:*` chains): which
+    /// receivers, function-call methods and action types a transaction or a
+    /// NEP-366 delegate action may use, how much NEAR it may attach and how
+    /// many NEP-141 tokens it may transfer. Also denies 32-byte raw Ed25519
+    /// payloads on NEAR and on the chains that can share its key (Solana,
+    /// TON), and raw hash signing on every Ed25519 chain; everything else
+    /// passes through.
+    NearTransactionLimits(NearTransactionLimits),
+}
+
+/// Fields of [`PolicyRule::NearTransactionLimits`]. Every field is optional,
+/// and an omitted one does not restrict, except `actions`, which defaults to
+/// [`NearTransactionLimits::DEFAULT_ACTIONS`]. Unknown fields are rejected, so
+/// a misspelled limit cannot silently allow everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NearTransactionLimits {
+    /// Allowed receivers (`receiver_id`), compared exactly.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receivers: Option<Vec<String>>,
+    /// Allowed `function_call` method names, compared exactly.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub methods: Option<Vec<String>>,
+    /// Most yoctoNEAR a request may attach in total (`total_deposit`), as a
+    /// decimal string.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_deposit: Option<String>,
+    /// Allowed action types (`transfer`, `function_call`, `add_key`, ...).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub actions: Option<Vec<String>>,
+    /// Most NEP-141 tokens a request may move with `ft_transfer` and
+    /// `ft_transfer_call`, by token contract, in the token's smallest unit as a
+    /// decimal string. When set, those calls to a contract that is not listed
+    /// are denied.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_ft_amount: Option<BTreeMap<String, String>>,
+}
+
+impl NearTransactionLimits {
+    /// Action types allowed when `actions` is omitted: moving value and calling
+    /// contracts, but nothing that changes the account's keys, code or existence.
+    pub const DEFAULT_ACTIONS: &'static [&'static str] = &["transfer", "function_call"];
+}
+
+/// Deserialize a limit that is present. Serde only calls this for a field that
+/// appears, and an omitted one falls back to `default` (`None`), so `null` is
+/// an error instead of meaning "unrestricted".
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// A stored policy definition.
@@ -364,6 +439,81 @@ mod tests {
 
         let deserialized: PolicyRule = serde_json::from_value(json).unwrap();
         assert_eq!(deserialized, rule);
+    }
+
+    #[test]
+    fn test_policy_rule_serde_near_transaction_limits() {
+        let json = serde_json::json!({
+            "type": "near_transaction_limits",
+            "receivers": ["usdc.example.near"],
+            "methods": ["ft_transfer"],
+            "max_deposit": "1",
+            "actions": ["function_call"],
+            "max_ft_amount": { "usdc.example.near": "5000000" },
+        });
+        let rule: PolicyRule = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            rule,
+            PolicyRule::NearTransactionLimits(NearTransactionLimits {
+                receivers: Some(vec!["usdc.example.near".into()]),
+                methods: Some(vec!["ft_transfer".into()]),
+                max_deposit: Some("1".into()),
+                actions: Some(vec!["function_call".into()]),
+                max_ft_amount: Some(BTreeMap::from([(
+                    "usdc.example.near".into(),
+                    "5000000".into()
+                )])),
+            })
+        );
+        assert_eq!(serde_json::to_value(&rule).unwrap(), json);
+
+        // Every limit is optional; omitted ones are not serialized.
+        let bare: PolicyRule =
+            serde_json::from_value(serde_json::json!({ "type": "near_transaction_limits" }))
+                .unwrap();
+        assert_eq!(
+            bare,
+            PolicyRule::NearTransactionLimits(NearTransactionLimits::default())
+        );
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            serde_json::json!({ "type": "near_transaction_limits" })
+        );
+    }
+
+    #[test]
+    fn test_near_transaction_limits_rejects_unknown_fields() {
+        // A misspelled limit must fail to parse rather than restrict nothing.
+        for misspelled in ["receiver", "max_ft_amounts"] {
+            let err = serde_json::from_value::<PolicyRule>(serde_json::json!({
+                "type": "near_transaction_limits",
+                misspelled: ["usdc.example.near"],
+            }))
+            .unwrap_err();
+            assert!(err.to_string().contains("unknown field"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_near_transaction_limits_rejects_null_limits() {
+        // `null` must not parse as an omitted (unrestricted) limit.
+        for field in [
+            "receivers",
+            "methods",
+            "max_deposit",
+            "actions",
+            "max_ft_amount",
+        ] {
+            let err = serde_json::from_value::<PolicyRule>(serde_json::json!({
+                "type": "near_transaction_limits",
+                field: null,
+            }))
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("invalid type: null"),
+                "{field}: {err}"
+            );
+        }
     }
 
     #[test]

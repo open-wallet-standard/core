@@ -21,6 +21,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   what `near-api-js` produces. The bytes must decode, must not nest another delegate action, and must
   name the wallet's key as `public_key`. In agent mode policies see a `sign_transaction` request whose
   `raw_hex` is the tagged pre-image, with the decoded delegate action in `chain_extra`
+- NEAR transaction context for policies: in agent mode the NEAR signer decodes the Borsh
+  `Transaction` (every action up to a relayed `delegate`) into `chain_extra` (`kind: "transaction"`,
+  `receiver_id`, `actions` with method names and deposits, `total_deposit` in yoctoNEAR). In a
+  transaction or a delegate action, an `ft_transfer` / `ft_transfer_call` whose arguments decode as a
+  near-sdk token contract decodes them carries `nep141_transfer` (`receiver_id`, `amount`)
+- `near_transaction_limits` declarative rule for `near:` chains, over transactions and delegate
+  actions: allowed receivers, function-call methods and action types (default `transfer` and
+  `function_call`), a `max_deposit` cap on attached yoctoNEAR, and a per-token `max_ft_amount` cap
+  on NEP-141 transfers. It also refuses 32-byte raw Ed25519 payloads on NEAR, Solana and TON, and
+  raw hash signing on Ed25519 chains, which could otherwise carry a NEAR signature past it (an
+  imported Ed25519 key is shared across those chains). A `null` limit is rejected
 - Cardano support across mainnet, preprod and preview (`cip34:` CAIP-2 namespace):
   Ed25519-BIP32 curve with CIP-3 Icarus master-key derivation, CIP-1852 payment and
   stake paths, Shelley base/enterprise/reward addresses, CIP-8 COSE message signing,
@@ -56,6 +67,9 @@ Policy contract, as executable policies see it on stdin:
 - `TransactionEffect.diff` amounts are signed decimal **strings**, not integers: wei
   overflows an `i64` above ~9.22 ETH, and a JSON integer above 2^53 does not survive
   `JSON.parse`. Parse with `int()` / `BigInt()`.
+- On NEAR, an API token only signs bytes that decode as a Borsh `Transaction`
+  (`sign_transaction` / `sign_and_send` decode before the policy pass); the owner passphrase
+  path still signs any bytes.
 
 Rust API:
 
@@ -69,8 +83,8 @@ Rust API:
   `Result<Box<dyn ChainSigner>, SignerError>`: Cardano rejects a `cip34:` reference it
   does not know (`SignerError::UnsupportedChain`) rather than assuming mainnet
 - New enum variants break downstream exhaustive `match`es: `ChainType::Cardano`,
-  `Curve::Ed25519Bip32`, `SignerError::{RpcError, UnsupportedChain}`, and
-  `PayErrorCode::InvalidData`
+  `Curve::Ed25519Bip32`, `SignerError::{RpcError, UnsupportedChain}`,
+  `PayErrorCode::InvalidData`, and `PolicyRule::NearTransactionLimits`
 
 Node and Python SDKs — arity changes only. Every new parameter is at the **end** of
 the list, so existing positional calls are unaffected:

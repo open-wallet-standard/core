@@ -468,3 +468,67 @@ def test_sign_typed_data_respects_allowed_typed_data_contracts(vault_dir):
     ows.revoke_api_key(key["id"], vault_path_opt=vault_dir)
     ows.delete_policy("td-contract-only", vault_path_opt=vault_dir)
     ows.delete_wallet(wallet["id"], vault_path_opt=vault_dir)
+
+
+# near-api-js 7.3.1 transaction (alice.near -> ft.example.near: storage_deposit,
+# ft_transfer of 42 to bob.near, transfer(10)) and its signature with the
+# RFC 8032 vector 1 key.
+NEAR_LIMITS_SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+NEAR_LIMITS_TX = "0a000000616c6963652e6e65617200d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a07000000000000000f00000066742e6578616d706c652e6e656172a0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeaf03000000020f00000073746f726167655f6465706f7369741b0000007b226163636f756e745f6964223a22616c6963652e6e656172227d00e057eb481b00000000485637193cc34300000000000000020b00000066745f7472616e73666572280000007b2272656365697665725f6964223a22626f622e6e656172222c22616d6f756e74223a223432227d00e057eb481b000001000000000000000000000000000000030a000000000000000000000000000000"
+NEAR_LIMITS_SIGNATURE = "c0b4334753921bab761842bea9f215a02926612c5e8b67f81488f3f9e2f9f2b74d91502cbf98cba7095aa682e8a8059f1e5a3170c11798ce71caf50329dc570b"
+
+
+def test_near_transaction_limits_policy(vault_dir):
+    wallet = ows.import_wallet_private_key(
+        "near-limits", NEAR_LIMITS_SEED, chain="near", vault_path_opt=vault_dir
+    )
+    for policy_id, max_deposit, max_ft in [
+        ("near-limits-ok", "1250000000000000000011", "42"),
+        ("near-limits-deposit", "1250000000000000000010", "42"),
+        ("near-limits-ft", "1250000000000000000011", "41"),
+    ]:
+        ows.create_policy(json.dumps({
+            "id": policy_id,
+            "name": policy_id,
+            "version": 1,
+            "created_at": "2026-03-22T00:00:00Z",
+            "rules": [{
+                "type": "near_transaction_limits",
+                "receivers": ["ft.example.near"],
+                "methods": ["storage_deposit", "ft_transfer"],
+                "max_deposit": max_deposit,
+                "max_ft_amount": {"ft.example.near": max_ft},
+            }],
+            "action": "deny",
+        }), vault_path_opt=vault_dir)
+
+    ok = ows.create_api_key(
+        "near-ok", [wallet["id"]], ["near-limits-ok"], "", vault_path_opt=vault_dir
+    )
+    result = ows.sign_transaction(
+        wallet["id"], "near", NEAR_LIMITS_TX, ok["token"], vault_path_opt=vault_dir
+    )
+    assert result["signature"] == NEAR_LIMITS_SIGNATURE
+
+    for policy_id, reason in [
+        ("near-limits-deposit", "exceeds max_deposit"),
+        ("near-limits-ft", "exceeds max_ft_amount"),
+    ]:
+        key = ows.create_api_key(
+            policy_id, [wallet["id"]], [policy_id], "", vault_path_opt=vault_dir
+        )
+        with pytest.raises(RuntimeError, match=reason):
+            ows.sign_transaction(
+                wallet["id"], "near", NEAR_LIMITS_TX, key["token"], vault_path_opt=vault_dir
+            )
+
+    # A misspelled limit is rejected when the policy is created.
+    with pytest.raises(ValueError, match="unknown field"):
+        ows.create_policy(json.dumps({
+            "id": "near-typo",
+            "name": "typo",
+            "version": 1,
+            "created_at": "2026-03-22T00:00:00Z",
+            "rules": [{"type": "near_transaction_limits", "receiver": ["x.near"]}],
+            "action": "deny",
+        }), vault_path_opt=vault_dir)

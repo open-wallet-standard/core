@@ -1466,4 +1466,271 @@ else:
             allowed.err()
         );
     }
+
+    // ================================================================
+    // NEAR: decoded transaction context + near_transaction_limits
+    // ================================================================
+
+    /// near-api-js 7.3.1: `alice.near` -> `ft.example.near` with storage_deposit
+    /// (1250000000000000000000 yocto), ft_transfer of 42 to `bob.near` (1 yocto)
+    /// and transfer(10), signed by the RFC 8032 vector 1 key.
+    const NEAR_TX: &str = "0a000000616c6963652e6e65617200d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a07000000000000000f00000066742e6578616d706c652e6e656172a0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeaf03000000020f00000073746f726167655f6465706f7369741b0000007b226163636f756e745f6964223a22616c6963652e6e656172227d00e057eb481b00000000485637193cc34300000000000000020b00000066745f7472616e73666572280000007b2272656365697665725f6964223a22626f622e6e656172222c22616d6f756e74223a223432227d00e057eb481b000001000000000000000000000000000000030a000000000000000000000000000000";
+    const NEAR_TX_SIGNATURE: &str = "c0b4334753921bab761842bea9f215a02926612c5e8b67f81488f3f9e2f9f2b74d91502cbf98cba7095aa682e8a8059f1e5a3170c11798ce71caf50329dc570b";
+    /// near-api-js 7.3.1 delegate action: `ft_transfer` of 1000000 to
+    /// `merchant.example.near` on `ft.example.near`, and its NEP-366 signature.
+    const NEAR_DELEGATE: &str = "40000000643735613938303138326231306162376435346266656433633936343037336130656531373266336461613632333235616630323161363866373037353131610f00000066742e6578616d706c652e6e65617201000000020b00000066745f7472616e736665723a0000007b2272656365697665725f6964223a226d65726368616e742e6578616d706c652e6e656172222c22616d6f756e74223a2231303030303030227d00e057eb481b0000010000000000000000000000000000002a0000000000000000e1f5050000000000d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    const NEAR_DELEGATE_SIGNATURE: &str = "b01b4df30474223b0892e3bc1fe7b8fb9362b8783e89017be2e9a4bbc88d9c9054e6f33067c97fc2de71602b54844990cc72c382a23b1a5e0a1390b9b72c4200";
+
+    /// A wallet whose NEAR key is the RFC 8032 vector 1 seed, plus an API key
+    /// bound to `rules`. Returns (wallet id, token).
+    fn near_agent(vault: &Path, rules: Vec<ows_core::PolicyRule>) -> (String, String) {
+        let wallet = crate::ops::import_wallet_private_key(
+            "near-agent",
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            Some("near"),
+            None,
+            Some(vault),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let policy = ows_core::Policy {
+            id: "near-policy".to_string(),
+            name: "near policy".to_string(),
+            version: 1,
+            created_at: "2026-03-22T00:00:00Z".to_string(),
+            rules,
+            executable: None,
+            config: None,
+            action: ows_core::PolicyAction::Deny,
+        };
+        policy_store::save_policy(&policy, Some(vault)).unwrap();
+        let (token, _) = create_api_key(
+            "near-agent-key",
+            std::slice::from_ref(&wallet.id),
+            &["near-policy".to_string()],
+            "",
+            None,
+            Some(vault),
+        )
+        .unwrap();
+        (wallet.id, token)
+    }
+
+    fn near_limits(max_deposit: &str, max_ft: &str) -> ows_core::PolicyRule {
+        ows_core::PolicyRule::NearTransactionLimits(ows_core::NearTransactionLimits {
+            receivers: Some(vec!["ft.example.near".into()]),
+            methods: Some(vec!["storage_deposit".into(), "ft_transfer".into()]),
+            max_deposit: Some(max_deposit.into()),
+            actions: None,
+            max_ft_amount: Some(std::collections::BTreeMap::from([(
+                "ft.example.near".to_string(),
+                max_ft.to_string(),
+            )])),
+        })
+    }
+
+    fn policy_denied_reason(err: OwsLibError) -> String {
+        match err {
+            OwsLibError::Core(OwsError::PolicyDenied { reason, .. }) => reason,
+            other => panic!("expected PolicyDenied, got: {other}"),
+        }
+    }
+
+    #[test]
+    fn near_transaction_limits_gate_agent_transaction_signing() {
+        let sign = |rule| {
+            let dir = tempfile::tempdir().unwrap();
+            let (wallet_id, token) = near_agent(dir.path(), vec![rule]);
+            crate::ops::sign_transaction(
+                &wallet_id,
+                "near",
+                NEAR_TX,
+                Some(&token),
+                None,
+                Some(dir.path()),
+            )
+        };
+        let signed = sign(near_limits("1250000000000000000011", "42")).unwrap();
+        assert_eq!(signed.signature, NEAR_TX_SIGNATURE);
+
+        // One yoctoNEAR, or one token unit, less of headroom and it is refused.
+        let reason =
+            policy_denied_reason(sign(near_limits("1250000000000000000010", "42")).unwrap_err());
+        assert!(reason.contains("exceeds max_deposit"), "{reason}");
+        let reason =
+            policy_denied_reason(sign(near_limits("1250000000000000000011", "41")).unwrap_err());
+        assert!(reason.contains("exceeds max_ft_amount"), "{reason}");
+    }
+
+    #[test]
+    fn near_transaction_limits_gate_agent_delegate_actions() {
+        let sign = |max_ft: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let (wallet_id, token) = near_agent(dir.path(), vec![near_limits("1", max_ft)]);
+            crate::ops::sign_delegate_action(
+                &wallet_id,
+                "near",
+                NEAR_DELEGATE,
+                Some(&token),
+                None,
+                Some(dir.path()),
+            )
+        };
+        assert_eq!(sign("1000000").unwrap().signature, NEAR_DELEGATE_SIGNATURE);
+        let reason = policy_denied_reason(sign("999999").unwrap_err());
+        assert!(reason.contains("exceeds max_ft_amount"), "{reason}");
+    }
+
+    #[test]
+    fn agent_near_signing_requires_a_decodable_transaction() {
+        // Even without a NEAR rule, an API token only signs bytes that decode as
+        // a NEAR transaction, so every policy sees what it is authorizing.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let (wallet_id, token) = near_agent(
+            vault,
+            vec![ows_core::PolicyRule::AllowedChains {
+                chain_ids: vec!["near:mainnet".into()],
+            }],
+        );
+        let err = crate::ops::sign_transaction(
+            &wallet_id,
+            "near",
+            &"42".repeat(80),
+            Some(&token),
+            None,
+            Some(vault),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OwsLibError::Signer(ows_signer::SignerError::InvalidTransaction(_))
+            ),
+            "{err}"
+        );
+
+        // The owner passphrase path does not decode and keeps signing raw bytes.
+        let owner = crate::ops::sign_transaction(
+            &wallet_id,
+            "near",
+            &"42".repeat(80),
+            Some(""),
+            None,
+            Some(vault),
+        );
+        assert!(owner.is_ok(), "{:?}", owner.err());
+    }
+
+    #[test]
+    fn near_transaction_limits_block_raw_32_byte_agent_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let (wallet_id, token) = near_agent(vault, vec![near_limits("0", "0")]);
+
+        // sha256(NEAR_TX) signed raw would be a valid signature for NEAR_TX.
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            hex::decode(NEAR_TX).unwrap(),
+        ));
+        let err = crate::ops::sign_message(
+            &wallet_id,
+            "near",
+            &digest,
+            Some(&token),
+            Some("hex"),
+            None,
+            None,
+            Some(vault),
+        )
+        .unwrap_err();
+        assert!(policy_denied_reason(err).contains("32 raw bytes"));
+
+        // Messages of any other length still sign, and so does NEP-413, whose
+        // tagged pre-image is never 32 bytes.
+        let ok = crate::ops::sign_message(
+            &wallet_id,
+            "near",
+            "hello near",
+            Some(&token),
+            None,
+            None,
+            None,
+            Some(vault),
+        );
+        assert!(ok.is_ok(), "{:?}", ok.err());
+        let nep413 = crate::ops::sign_nep413_message(
+            &wallet_id,
+            "near",
+            "",
+            &"00".repeat(32),
+            "ab",
+            None,
+            Some(&token),
+            None,
+            Some(vault),
+        );
+        assert!(nep413.is_ok(), "{:?}", nep413.err());
+    }
+
+    #[test]
+    fn near_transaction_limits_close_the_shared_key_route_through_solana() {
+        // A wallet imported from a raw Ed25519 key signs Solana with the NEAR key,
+        // and Solana message signing is raw Ed25519: signing sha256(NEAR_TX) there
+        // yields the NEAR transaction signature itself.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let (wallet_id, token) = near_agent(vault, vec![near_limits("0", "0")]);
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            hex::decode(NEAR_TX).unwrap(),
+        ));
+
+        let owner = crate::ops::sign_message(
+            &wallet_id,
+            "solana",
+            &digest,
+            Some(""),
+            Some("hex"),
+            None,
+            None,
+            Some(vault),
+        )
+        .unwrap();
+        assert_eq!(owner.signature, NEAR_TX_SIGNATURE, "the route is real");
+
+        let err = crate::ops::sign_message(
+            &wallet_id,
+            "solana",
+            &digest,
+            Some(&token),
+            Some("hex"),
+            None,
+            None,
+            Some(vault),
+        )
+        .unwrap_err();
+        assert!(policy_denied_reason(err).contains("32 raw bytes"));
+    }
+
+    #[test]
+    fn near_transaction_limits_deny_raw_hash_signing_on_sui() {
+        // Sui's signer signs a raw hash with the Ed25519 key a raw-imported wallet
+        // shares with NEAR, so sign_hash there would yield the NEAR signature.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let (wallet_id, token) = near_agent(vault, vec![near_limits("0", "0")]);
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(hex::decode(NEAR_TX).unwrap());
+        let err = sign_hash_with_api_key(
+            &token,
+            &wallet_id,
+            &ows_core::parse_chain("sui").unwrap(),
+            &digest,
+            &digest,
+            None,
+            Some(vault),
+        )
+        .unwrap_err();
+        assert!(policy_denied_reason(err).contains("raw hash signing"));
+    }
 }
