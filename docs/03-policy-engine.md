@@ -108,7 +108,7 @@ Delete the API key file. The encrypted secret copy is gone. `SHA256(T)` matches 
 
 ## Declarative Policy Rules
 
-These rule types are evaluated in-process (microseconds, no subprocess). Per-transaction value caps, recipient allowlists, and cumulative daily spend are **not** implemented as declarative rules; use an **`executable`** policy (see below) if you need that level of control.
+These rule types are evaluated in-process (microseconds, no subprocess). Apart from `near_transaction_limits` on NEAR, per-transaction value caps and recipient allowlists are **not** implemented as declarative rules, and cumulative daily spend is not implemented on any chain; use an **`executable`** policy (see below) if you need that level of control.
 
 ### `allowed_chains`
 
@@ -156,6 +156,47 @@ Restricts which smart contracts an API key can sign EIP-712 typed data for. The 
   "action": "deny"
 }
 ```
+
+### `near_transaction_limits`
+
+Restricts what an API key can sign on NEAR (`near:*` chains): transactions and NEP-366 delegate actions. The rule reads what the NEAR signer decodes into `transaction.chain_extra` (see [NEAR](#near-transactions-and-delegate-actions) below).
+
+```json
+{
+  "type": "near_transaction_limits",
+  "receivers": ["usdc.example.near", "escrow.example.near"],
+  "methods": ["ft_transfer", "ft_transfer_call", "storage_deposit"],
+  "max_deposit": "1250000000000000000000",
+  "max_ft_amount": { "usdc.example.near": "5000000" },
+  "actions": ["function_call"]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `receivers` | any | The `receiver_id` of the transaction or delegate action must be one of these (exact match). |
+| `methods` | any | Every `function_call` action's `method_name` must be one of these (exact match). |
+| `max_deposit` | none | `total_deposit`, the yoctoNEAR the request attaches (`transfer` plus `function_call` deposits), must not exceed this decimal string. Inclusive. |
+| `max_ft_amount` | none | NEP-141 tokens moved by `ft_transfer` and `ft_transfer_call`, keyed by token contract (the `receiver_id`), in the token's smallest unit as a decimal string. The request's transfers of that token are summed and the sum must not exceed the limit. Inclusive. When set, an `ft_transfer` or `ft_transfer_call` to a contract that is not listed, or whose arguments do not decode (no `nep141_transfer`), is denied. |
+| `actions` | `["transfer", "function_call"]` | Every action's type must be one of these: `create_account`, `deploy_contract`, `function_call`, `transfer`, `stake`, `add_key`, `delete_key`, `delete_account`, `delegate`. |
+
+**Behavior:**
+- Applies to `near:` chains, plus the 32-byte guard on `solana:` and `ton:` and the `sign_hash` denial on Ed25519 chains described below; every other chain passes through.
+- `sign_transaction`, `signAndSend` and `signDelegateAction`: every listed limit must hold. A request the signer could not decode is denied.
+- Limits are per request. The rule keeps no history, so it does not cap what an API key spends over time.
+- Omitting `actions` still restricts: keys, contract code, staking and account deletion must be listed explicitly. An empty list (`"receivers": []`, `"methods": []`, `"max_ft_amount": {}`) allows nothing of that kind.
+- `actions` beyond the defaults give up most of what the rule limits: `add_key` can add a full-access key that OWS never sees, `deploy_contract` lets later calls to the account run any action, `delete_account` sends the whole balance to a `beneficiary_id` that `receivers` does not check, and `stake` amounts are not deposits.
+- `max_deposit` limits what is attached, not what the wallet spends: a `delete_account` sends the whole balance to `beneficiary_id` with a deposit of 0, which is why `delete_account` is not allowed by default. Token payments are limited by `max_ft_amount`, not `max_deposit` (a NEP-141 transfer attaches 1 yoctoNEAR).
+- `max_ft_amount` reads only `ft_transfer` and `ft_transfer_call`. A contract can move tokens through other methods (wNEAR's `near_withdraw`, for example); allow only the methods you mean with `methods`.
+- `delegate` (relaying someone else's NEP-366 signed delegate action) checks only the outer action type: the inner actions are authorized by the delegate's own signature and run as its sender, so their token transfers do not count toward `max_ft_amount`. Their NEAR deposits, however, are prepaid by the relayer (nearcore's `total_deposit`), so they count toward `max_deposit`.
+- `sign_message` is denied when the message is exactly 32 bytes. NEAR transactions and delegate actions are Ed25519 signatures over a SHA-256 digest, so a raw signature over 32 bytes could authorize any of them and bypass the rule. Messages of any other length pass, and so does `signNep413Message`, whose tagged pre-image is never 32 bytes.
+- On `solana:` and `ton:` chains, `sign_message` and `sign_transaction` are denied when the bytes those chains sign are exactly 32 long (for Solana, the message after the signature slots). Both sign the caller's bytes as raw Ed25519, and a wallet imported from a raw Ed25519 private key uses the same key for them as for NEAR. Other payloads on those chains pass. OWS signs a TON transaction as the 32-byte cell hash the wallet expects, though, so a token carrying this rule cannot sign TON transactions.
+- `sign_hash` is denied on NEAR and on every other Ed25519 chain, and on a chain OWS cannot resolve (defense in depth: OWS only signs raw hashes on secp256k1 chains); `sign_typed_data` and `read_balance` pass through.
+- Unknown fields, a `null` limit, an unknown action type, or a `max_deposit` or `max_ft_amount` value that is not a decimal integer fail closed (the policy does not load, or the request is denied). Omit a field to leave it unrestricted.
+
+**What the rule does not limit:**
+- Other credentials. The rule binds the API keys whose policies carry it; the owner passphrase and other API keys are not limited. On a wallet imported from a raw Ed25519 private key, Solana and TON sign with the NEAR key, so an API key without this rule that can sign raw 32-byte payloads on `solana:` or `ton:` can produce a signature for any NEAR transaction. The same holds for every wallet that holds that key: OWS lets the same raw key be imported into more than one wallet. Every API key on any wallet that holds the same Ed25519 key, and that can sign on those chains, must carry this rule too, or be kept off them with `allowed_chains`. A wallet created from a mnemonic derives a different key per chain.
+- Off-chain signatures. `sign_message` of any length other than 32 bytes and `signNep413Message` pass, whatever the recipient. Some contracts act on signed messages: NEAR Intents (`intents.near`), for example, executes signed transfers and withdrawals of the balances it holds, and accepts both NEP-413 messages and `raw_ed25519` payloads (a plain Ed25519 signature over the payload's JSON). A key that must not move such balances must not sign messages for them: an executable policy has to deny, or parse, raw `sign_message` on `near:` (and on `solana:` / `ton:` for a raw-imported key) as well as check a NEP-413 message's `chain_extra.recipient`.
 
 ## Custom Executable Policies
 
@@ -261,10 +302,40 @@ For executable policies, the engine injects `policy_config` into the JSON payloa
 | `effects[].address` | string | yes | The address whose balance changes |
 | `effects[].diff` | array | yes | `[asset, amount]` pairs. `amount` is a **signed decimal string** in the asset's smallest unit, so it has no upper bound — parse it with `int()` / `BigInt()`, never as a JSON number. The reserved asset id `"lovelace"` denotes ADA; a Cardano native asset is keyed by its hex policy id concatenated with its hex asset name. |
 | `raw_hex` | string | yes | The raw unsigned payload: the transaction bytes for `sign_transaction`, the message bytes for `sign_message` (for a NEAR NEP-413 message, the tagged pre-image `borsh(2^31 + 413) \|\| borsh(payload)`), the pre-image for `sign_hash` |
-| `chain_extra` | object | no | Chain-specific detail that `effects` cannot carry. Present only when a chain populates it; see the chain's own document (Cardano puts contingent collateral loss in `chain_extra.collateral_effects`; a NEAR NEP-413 message carries its decoded fields with `kind: "nep413_message"`). |
+| `chain_extra` | object | no | Chain-specific detail that `effects` cannot carry. Present only when a chain populates it; see the chain's own document (Cardano puts contingent collateral loss in `chain_extra.collateral_effects`; a NEAR NEP-413 message carries its decoded fields with `kind: "nep413_message"`, a NEAR transaction with `kind: "transaction"` and a NEAR NEP-366 delegate action with `kind: "nep366_delegate_action"`). |
 | `data` | string | no | Reserved for calldata. Not populated by any chain in the reference implementation. |
 
 Only chains whose signer overrides `make_transaction_context` fill `effects`; today that is Cardano. Everywhere else — EVM included — `effects` is empty and `raw_hex` is the whole payload, so a policy that needs parsed transaction fields has to decode `raw_hex` itself.
+
+#### NEAR transactions and delegate actions
+
+NEAR decodes the request but leaves `effects` empty, because a NEAR transaction's balance change is not determined by its bytes (gas refunds, `delete_account`, contract logic). For `sign_transaction` on a `near:` chain, `chain_extra` is the decoded Borsh `Transaction`. This is the `chain_extra` of a transaction near-api-js 7.3.1 built:
+
+```json
+{
+  "kind": "transaction",
+  "signer_id": "alice.near",
+  "public_key": "ed25519:FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z",
+  "nonce": "7",
+  "receiver_id": "ft.example.near",
+  "block_hash": "Bp3BbhbyBNoTt3LgewDgCezdiUAWKxiWq18vdj3PVUiS",
+  "actions": [
+    { "type": "function_call", "method_name": "storage_deposit", "args": "eyJhY2NvdW50X2lkIjoiYWxpY2UubmVhciJ9", "gas": "30000000000000", "deposit": "1250000000000000000000" },
+    { "type": "function_call", "method_name": "ft_transfer", "args": "eyJyZWNlaXZlcl9pZCI6ImJvYi5uZWFyIiwiYW1vdW50IjoiNDIifQ==", "gas": "30000000000000", "deposit": "1",
+      "nep141_transfer": { "receiver_id": "bob.near", "amount": "42" } },
+    { "type": "transfer", "deposit": "10" }
+  ],
+  "total_deposit": "1250000000000000000011"
+}
+```
+
+A NEP-366 delegate action (`signDelegateAction`, see [the signing interface](02-signing-interface.md)) has the same `receiver_id`, `actions` and `total_deposit` fields, with `kind: "nep366_delegate_action"`.
+
+- Integers (`nonce`, `gas`, deposits, amounts) are decimal strings, `args` is base64, keys and hashes use NEAR's base58 forms, and contract code appears as `code_hash` (base58 SHA-256) plus `code_len`. Each action has the snake_case `type` listed for `near_transaction_limits`.
+- `nep141_transfer` is present on an `ft_transfer` or `ft_transfer_call` whose `args` decode the way a near-sdk token contract decodes them: serde's derived `Deserialize` over an account-ID `receiver_id`, a string `amount` that `u128::from_str` parses, an optional `memo` and, for `ft_transfer_call`, a required `msg` (a JSON object, or the positional array form serde also accepts). A near-sdk contract refuses the call otherwise. The token is the `receiver_id` of the transaction or delegate action. `amount` is in the token's smallest unit, normalized to a plain decimal (`"+0042"` reads as `"42"`, as near-sdk reads it).
+- A `delegate` action (a relayed signed delegate action) nests the delegate's `sender_id`, `receiver_id`, `actions`, `nonce`, `max_block_height` and `public_key`, plus its `signature`.
+- `total_deposit` follows nearcore's `total_deposit`: the `transfer` and `function_call` deposits, including those inside a relayed delegate action, which the relayer prepays. It is what the request attaches, not what the wallet spends.
+- Account IDs in a transaction are validated with nearcore's rules. Bytes that do not decode as a NEAR transaction, including transactions that use actions newer than `delegate` (global contracts, state init, gas keys, `DelegateV2`) or keys other than ed25519 and secp256k1, are refused before the policy pass, so an API token cannot sign them. The owner passphrase path signs any bytes.
 
 > **Earlier versions documented `transaction.to` and `transaction.value`.** Both fields existed on the struct but were never populated by any chain, on any code path, so a policy reading them always saw `null`. They are removed in favour of `effects`; nothing that worked has stopped working.
 
