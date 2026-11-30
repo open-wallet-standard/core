@@ -1565,6 +1565,28 @@ else:
     }
 
     #[test]
+    fn near_transaction_limits_gate_agent_sign_and_send() {
+        // sign_and_send runs the same policy pass as sign_transaction: one
+        // yoctoNEAR less of headroom is denied before any RPC call.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        let (wallet_id, token) =
+            near_agent(vault, vec![near_limits("1250000000000000000010", "42")]);
+        let err = crate::ops::sign_and_send(
+            &wallet_id,
+            "near",
+            NEAR_TX,
+            Some(&token),
+            None,
+            Some("http://127.0.0.1:9"),
+            Some(vault),
+        )
+        .unwrap_err();
+        let reason = policy_denied_reason(err);
+        assert!(reason.contains("exceeds max_deposit"), "{reason}");
+    }
+
+    #[test]
     fn near_transaction_limits_gate_agent_delegate_actions() {
         let sign = |max_ft: &str| {
             let dir = tempfile::tempdir().unwrap();

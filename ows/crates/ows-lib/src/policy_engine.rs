@@ -1170,6 +1170,50 @@ mod tests {
     }
 
     #[test]
+    fn near_limits_apply_allowlists_to_delegate_actions_being_signed() {
+        let mut delegate = ft_transfer_tx();
+        delegate["kind"] = serde_json::json!("nep366_delegate_action");
+        for (limits, why) in [
+            (
+                NearTransactionLimits {
+                    receivers: strings(&["other.near"]),
+                    ..Default::default()
+                },
+                "receiver",
+            ),
+            (
+                NearTransactionLimits {
+                    methods: strings(&["storage_deposit"]),
+                    ..Default::default()
+                },
+                "method",
+            ),
+            (
+                NearTransactionLimits {
+                    actions: strings(&["function_call"]),
+                    ..Default::default()
+                },
+                "transfer is not allowed",
+            ),
+        ] {
+            let reason = denied_reason(eval_near(limits, &near_tx_context(delegate.clone())));
+            assert!(reason.contains(why), "{why}: {reason}");
+        }
+        // A delegate action that adds a key is denied by the default actions.
+        let mut add_key = near_tx(
+            "agent.near",
+            serde_json::json!([{ "type": "add_key", "public_key": "ed25519:x" }]),
+            "0",
+        );
+        add_key["kind"] = serde_json::json!("nep366_delegate_action");
+        let reason = denied_reason(eval_near(
+            NearTransactionLimits::default(),
+            &near_tx_context(add_key),
+        ));
+        assert!(reason.contains("add_key is not allowed"), "{reason}");
+    }
+
+    #[test]
     fn near_limits_cap_nep141_transfers_per_token() {
         let at = |max: &str| NearTransactionLimits {
             max_ft_amount: ft_limits(&[("ft.example.near", max)]),

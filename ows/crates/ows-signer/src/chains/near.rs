@@ -1191,6 +1191,32 @@ mod tests {
         assert_eq!(all.total_deposit().unwrap(), u128::MAX);
     }
 
+    /// near-api-js 7.3.1: `relayer.near` relays to `alice.near` a delegate
+    /// action (`ft_transfer` of 5 to `bob.near`) signed by
+    /// `KeyPairSigner.signDelegateAction` with a secp256k1 key, then sends
+    /// transfer(2). The secp256k1 signature is 65 bytes (r, s, recovery id).
+    const TX_RELAYED_SECP256K1: &str = "0c00000072656c617965722e6e65617200d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a0b000000000000000a000000616c6963652e6e656172a0a1a2a3a4a5a6a7a8a9aaabacadaeafa0a1a2a3a4a5a6a7a8a9aaabacadaeaf02000000080a000000616c6963652e6e6561720f00000066742e6578616d706c652e6e65617201000000020b00000066745f7472616e73666572270000007b2272656365697665725f6964223a22626f622e6e656172222c22616d6f756e74223a2235227d00e057eb481b0000010000000000000000000000000000000300000000000000e8030000000000000184bf7562262bbd6940085748f3be6afa52ae317155181ece31b66351ccffa4b08cc43d63b2859d469fee15f31c9edb5324266e6fd0407e87382d60fc4511acd80158937a34b1586cbd50df4a8757a382024b2d818cf0d8a3027da09e73931458ba65cfe11e26488b0bdb961381f7cda281c2f6adb10c19d76dfa08915ceabc40e1000302000000000000000000000000000000";
+    /// The policy JSON, built from near-api-js's own `decodeTransaction`.
+    const TX_RELAYED_SECP256K1_JSON: &str = r#"{"kind":"transaction","signer_id":"relayer.near","public_key":"ed25519:FVen3X669xLzsi6N2V91DoiyzHzg1uAgqiT8jZ9nS96Z","nonce":"11","receiver_id":"alice.near","block_hash":"Bp3BbhbyBNoTt3LgewDgCezdiUAWKxiWq18vdj3PVUiS","actions":[{"type":"delegate","delegate_action":{"sender_id":"alice.near","receiver_id":"ft.example.near","actions":[{"type":"function_call","method_name":"ft_transfer","args":"eyJyZWNlaXZlcl9pZCI6ImJvYi5uZWFyIiwiYW1vdW50IjoiNSJ9","gas":"30000000000000","deposit":"1","nep141_transfer":{"receiver_id":"bob.near","amount":"5"}}],"nonce":"3","max_block_height":"1000","public_key":"secp256k1:3ewF4NQgt5bPC4poahSay91pL76oniREy2B81BQuYVWbvuGLAFvttB6XioKNyczqKykPyXBuQ5Md2uGU2dJBXPL3"},"signature":"secp256k1:8pMcdvwSrjwfsufryC87S9CTiXwZFDtWQwhgNtxN6ViqpKu7etMdzBZq4woNne59ia7jNSF5mDWZ2JbFwXf565upT"},{"type":"transfer","deposit":"2"}],"total_deposit":"3"}"#;
+
+    #[test]
+    fn test_transaction_decodes_a_relayed_secp256k1_signature() {
+        // nearcore Secp256K1Signature and near-api-js Secp256k1Signature are 65
+        // bytes; the action after the delegate only decodes if all 65 are read.
+        let bytes = hex::decode(TX_RELAYED_SECP256K1).unwrap();
+        let tx = Transaction::from_borsh(&bytes).unwrap();
+        let expected: Value = serde_json::from_str(TX_RELAYED_SECP256K1_JSON).unwrap();
+        assert_eq!(tx.to_json().unwrap(), expected);
+        assert_eq!(borsh::to_vec(&tx).unwrap(), bytes);
+        match &tx.actions[0] {
+            Action::Delegate(signed) => {
+                assert!(matches!(signed.signature, NearSignature::Secp256k1(_)))
+            }
+            other => panic!("expected a relayed delegate action, got {other:?}"),
+        }
+        assert_eq!(tx.total_deposit().unwrap(), 3);
+    }
+
     #[test]
     fn test_action_types_lists_every_decoded_type() {
         let json: Value = serde_json::from_str(TX_ALL_ACTIONS_JSON).unwrap();
