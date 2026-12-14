@@ -15,7 +15,7 @@
  * Optional environment: PULSE_API_KEY (sent as x-api-key; lifts the 25 free calls a day per caller).
  */
 
-const DEFAULT_ENDPOINT = "https://solana-pulse-gateway-1021990235790.us-central1.run.app/api/tools/check_tx";
+const DEFAULT_ENDPOINT = "https://solana.pulsegateway.dev/api/tools/check_tx";
 
 const result = (allow, reason) => {
   process.stdout.write(JSON.stringify(reason ? { allow, reason } : { allow }) + "\n");
