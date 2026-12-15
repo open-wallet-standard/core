@@ -86,12 +86,13 @@ pub fn show(id: &str) -> Result<(), CliError> {
                         },
                     );
                     format!(
-                        "  near_transaction_limits: receivers [{}], methods [{}], actions [{}], max_deposit {}, max_ft_amount [{}]",
+                        "  near_transaction_limits: receivers [{}], methods [{}], actions [{}], max_deposit {}, max_ft_amount [{}], ft_receivers [{}]",
                         list(&limits.receivers),
                         list(&limits.methods),
                         actions,
                         limits.max_deposit.as_deref().unwrap_or("any"),
                         max_ft_amount,
+                        list(&limits.ft_receivers),
                     )
                 }
             };

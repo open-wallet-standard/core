@@ -291,6 +291,20 @@ fn check_near_actions(limits: &NearTransactionLimits, decoded: &Value) -> Result
                 return Err(format!("method {method} is not in the allowed methods"));
             }
         }
+        if let Some(ft_receivers) = &limits.ft_receivers {
+            if ows_signer::chains::near::NEP141_TRANSFER_METHODS.contains(&method) {
+                let to = action
+                    .get("nep141_transfer")
+                    .and_then(|t| t.get("receiver_id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        format!("{method} arguments do not decode as a NEP-141 transfer")
+                    })?;
+                if !ft_receivers.iter().any(|r| r == to) {
+                    return Err(format!("token receiver {to} is not in ft_receivers"));
+                }
+            }
+        }
         if max_ft_amount.is_some()
             && ows_signer::chains::near::NEP141_TRANSFER_METHODS.contains(&method)
         {
@@ -980,6 +994,7 @@ mod tests {
             max_deposit: Some("10".into()),
             actions: None,
             max_ft_amount: ft_limits(&[("ft.example.near", "42")]),
+            ft_receivers: strings(&["merchant.near"]),
         };
         assert!(eval_near(limits, &near_tx_context(ft_transfer_tx())).allow);
     }
@@ -1155,6 +1170,7 @@ mod tests {
             max_deposit: Some("10".into()),
             actions: None,
             max_ft_amount: ft_limits(&[("ft.example.near", "42")]),
+            ft_receivers: strings(&["merchant.near"]),
         };
         assert!(eval_near(ok.clone(), &near_tx_context(delegate.clone())).allow);
         let low_deposit = NearTransactionLimits {
@@ -1211,6 +1227,48 @@ mod tests {
             &near_tx_context(add_key),
         ));
         assert!(reason.contains("add_key is not allowed"), "{reason}");
+    }
+
+    #[test]
+    fn near_limits_allow_nep141_transfers_only_to_listed_receivers() {
+        let to = |receivers: &[&str]| NearTransactionLimits {
+            ft_receivers: strings(receivers),
+            ..Default::default()
+        };
+        let ctx = near_tx_context(ft_transfer_tx());
+        assert!(eval_near(to(&["merchant.near"]), &ctx).allow);
+
+        let reason = denied_reason(eval_near(to(&["escrow.near"]), &ctx));
+        assert!(
+            reason.contains("token receiver merchant.near is not in ft_receivers"),
+            "{reason}"
+        );
+        assert!(!eval_near(to(&[]), &ctx).allow);
+
+        let call = near_tx(
+            "ft.example.near",
+            serde_json::json!([ft_call("ft_transfer_call", Some("5"))]),
+            "1",
+        );
+        assert!(!eval_near(to(&["escrow.near"]), &near_tx_context(call)).allow);
+
+        let opaque = near_tx(
+            "ft.example.near",
+            serde_json::json!([ft_call("ft_transfer", None)]),
+            "1",
+        );
+        let reason = denied_reason(eval_near(to(&["merchant.near"]), &near_tx_context(opaque)));
+        assert!(
+            reason.contains("do not decode as a NEP-141 transfer"),
+            "{reason}"
+        );
+
+        let other_call = near_tx(
+            "ft.example.near",
+            serde_json::json!([ft_call("storage_deposit", None)]),
+            "1",
+        );
+        assert!(eval_near(to(&[]), &near_tx_context(other_call)).allow);
     }
 
     #[test]
@@ -1562,6 +1620,7 @@ mod tests {
             max_deposit: Some(max.into()),
             actions: None,
             max_ft_amount: ft_limits(&[("ft.example.near", max_ft)]),
+            ft_receivers: None,
         };
         assert!(eval_near(limits("1250000000000000000011", "42"), &ctx).allow);
         assert!(!eval_near(limits("1250000000000000000010", "42"), &ctx).allow);

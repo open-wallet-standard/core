@@ -108,7 +108,7 @@ Delete the API key file. The encrypted secret copy is gone. `SHA256(T)` matches 
 
 ## Declarative Policy Rules
 
-These rule types are evaluated in-process (microseconds, no subprocess). Apart from `near_transaction_limits` on NEAR, per-transaction value caps and recipient allowlists are **not** implemented as declarative rules, and cumulative daily spend is not implemented on any chain; use an **`executable`** policy (see below) if you need that level of control.
+These rule types are evaluated in-process (microseconds, no subprocess). Apart from `near_transaction_limits` on NEAR (see its limits below), per-transaction value caps and recipient allowlists are **not** implemented as declarative rules, and cumulative daily spend is not implemented on any chain; use an **`executable`** policy (see below) if you need that level of control.
 
 ### `allowed_chains`
 
@@ -168,6 +168,7 @@ Restricts what an API key can sign on NEAR (`near:*` chains): transactions and N
   "methods": ["ft_transfer", "ft_transfer_call", "storage_deposit"],
   "max_deposit": "1250000000000000000000",
   "max_ft_amount": { "usdc.example.near": "5000000" },
+  "ft_receivers": ["merchant.example.near", "escrow.example.near"],
   "actions": ["function_call"]
 }
 ```
@@ -178,6 +179,7 @@ Restricts what an API key can sign on NEAR (`near:*` chains): transactions and N
 | `methods` | any | Every `function_call` action's `method_name` must be one of these (exact match). |
 | `max_deposit` | none | `total_deposit`, the yoctoNEAR the request attaches (`transfer` plus `function_call` deposits), must not exceed this decimal string. Inclusive. |
 | `max_ft_amount` | none | NEP-141 tokens moved by `ft_transfer` and `ft_transfer_call`, keyed by token contract (the `receiver_id`), in the token's smallest unit as a decimal string. The request's transfers of that token are summed and the sum must not exceed the limit. Inclusive. When set, an `ft_transfer` or `ft_transfer_call` to a contract that is not listed, or whose arguments do not decode (no `nep141_transfer`), is denied. |
+| `ft_receivers` | any | Every `ft_transfer` and `ft_transfer_call` must send the tokens to one of these accounts (`nep141_transfer.receiver_id`, exact match). `receivers` limits the token contract; this field limits who gets the tokens. When set, an `ft_transfer` or `ft_transfer_call` whose arguments do not decode is denied. |
 | `actions` | `["transfer", "function_call"]` | Every action's type must be one of these: `create_account`, `deploy_contract`, `function_call`, `transfer`, `stake`, `add_key`, `delete_key`, `delete_account`, `delegate`. |
 
 **Behavior:**
@@ -187,7 +189,8 @@ Restricts what an API key can sign on NEAR (`near:*` chains): transactions and N
 - Omitting `actions` still restricts: keys, contract code, staking and account deletion must be listed explicitly. An empty list (`"receivers": []`, `"methods": []`, `"max_ft_amount": {}`) allows nothing of that kind.
 - `actions` beyond the defaults give up most of what the rule limits: `add_key` can add a full-access key that OWS never sees, `deploy_contract` lets later calls to the account run any action, `delete_account` sends the whole balance to a `beneficiary_id` that `receivers` does not check, and `stake` amounts are not deposits.
 - `max_deposit` limits what is attached, not what the wallet spends: a `delete_account` sends the whole balance to `beneficiary_id` with a deposit of 0, which is why `delete_account` is not allowed by default. Token payments are limited by `max_ft_amount`, not `max_deposit` (a NEP-141 transfer attaches 1 yoctoNEAR).
-- `max_ft_amount` reads only `ft_transfer` and `ft_transfer_call`. A contract can move tokens through other methods (wNEAR's `near_withdraw`, for example); allow only the methods you mean with `methods`.
+- For an `ft_transfer_call`, the account in `ft_receivers` is the contract that runs `ft_on_transfer`, and that contract can credit someone else. NEAR Intents (`intents.near`), for example, credits the account named in `msg`, so listing `intents.near` allows paying any account through it. List only receivers that keep the tokens.
+- `max_ft_amount` and `ft_receivers` read only `ft_transfer` and `ft_transfer_call`. A contract can move tokens through other methods (wNEAR's `near_withdraw`, for example); allow only the methods you mean with `methods`.
 - `delegate` (relaying someone else's NEP-366 signed delegate action) checks only the outer action type: the inner actions are authorized by the delegate's own signature and run as its sender, so their token transfers do not count toward `max_ft_amount`. Their NEAR deposits, however, are prepaid by the relayer (nearcore's `total_deposit`), so they count toward `max_deposit`.
 - `sign_message` is denied when the message is exactly 32 bytes. NEAR transactions and delegate actions are Ed25519 signatures over a SHA-256 digest, so a raw signature over 32 bytes could authorize any of them and bypass the rule. Messages of any other length pass, and so does `signNep413Message`, whose tagged pre-image is never 32 bytes.
 - On `solana:` and `ton:` chains, `sign_message` and `sign_transaction` are denied when the bytes those chains sign are exactly 32 long (for Solana, the message after the signature slots). Both sign the caller's bytes as raw Ed25519, and a wallet imported from a raw Ed25519 private key uses the same key for them as for NEAR. Other payloads on those chains pass. OWS signs a TON transaction as the 32-byte cell hash the wallet expects, though, so a token carrying this rule cannot sign TON transactions.

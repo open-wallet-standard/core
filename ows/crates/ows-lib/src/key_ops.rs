@@ -1528,6 +1528,7 @@ else:
                 "ft.example.near".to_string(),
                 max_ft.to_string(),
             )])),
+            ft_receivers: None,
         })
     }
 

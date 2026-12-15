@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `near_transaction_limits` declarative rule for `near:` chains, over transactions and delegate
   actions: allowed receivers, function-call methods and action types (default `transfer` and
   `function_call`), a `max_deposit` cap on attached yoctoNEAR, and a per-token `max_ft_amount` cap
-  on NEP-141 transfers. It also refuses 32-byte raw Ed25519 payloads on NEAR, Solana and TON, and
+  on NEP-141 transfers, and an `ft_receivers` allowlist for who receives those tokens. It also refuses 32-byte raw Ed25519 payloads on NEAR, Solana and TON, and
   raw hash signing on Ed25519 chains, which could otherwise carry a NEAR signature past it (an
   imported Ed25519 key is shared across those chains). A `null` limit is rejected
 - Cardano support across mainnet, preprod and preview (`cip34:` CAIP-2 namespace):

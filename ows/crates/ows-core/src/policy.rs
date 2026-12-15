@@ -78,6 +78,12 @@ pub struct NearTransactionLimits {
         skip_serializing_if = "Option::is_none"
     )]
     pub max_ft_amount: Option<BTreeMap<String, String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ft_receivers: Option<Vec<String>>,
 }
 
 impl NearTransactionLimits {
@@ -450,6 +456,7 @@ mod tests {
             "max_deposit": "1",
             "actions": ["function_call"],
             "max_ft_amount": { "usdc.example.near": "5000000" },
+            "ft_receivers": ["merchant.example.near"],
         });
         let rule: PolicyRule = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(
@@ -463,6 +470,7 @@ mod tests {
                     "usdc.example.near".into(),
                     "5000000".into()
                 )])),
+                ft_receivers: Some(vec!["merchant.example.near".into()]),
             })
         );
         assert_eq!(serde_json::to_value(&rule).unwrap(), json);
@@ -503,6 +511,7 @@ mod tests {
             "max_deposit",
             "actions",
             "max_ft_amount",
+            "ft_receivers",
         ] {
             let err = serde_json::from_value::<PolicyRule>(serde_json::json!({
                 "type": "near_transaction_limits",
