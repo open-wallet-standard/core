@@ -310,6 +310,8 @@ For executable policies, the engine injects `policy_config` into the JSON payloa
 
 Only chains whose signer overrides `make_transaction_context` fill `effects`; today that is Cardano. Everywhere else — EVM included — `effects` is empty and `raw_hex` is the whole payload, so a policy that needs parsed transaction fields has to decode `raw_hex` itself.
 
+Midnight also leaves `effects` empty, but a cap can still see its movement. The wallet plans a Midnight transaction only after the first policy pass, then runs the key's policies a second time with its own wallet-relative movement, per execution segment, in `chain_extra.segment_effects`. A cap meant to cover Midnight reads that field at the second pass. It tells the first pass by what the request is, a `sign_transaction` on a `midnight:` chain, and never by `chain_extra` being absent: `chain_extra` is just as absent for a message signature, a balance read and every other chain the same wallet signs for, so a cap that allows whenever it is missing lets the key sign all of those without a limit. See "Effect-aware policies" in `docs/midnight.md`.
+
 #### NEAR transactions and delegate actions
 
 NEAR decodes the request but leaves `effects` empty, because a NEAR transaction's balance change is not determined by its bytes (gas refunds, `delete_account`, contract logic). For `sign_transaction` on a `near:` chain, `chain_extra` is the decoded Borsh `Transaction`. This is the `chain_extra` of a transaction near-api-js 7.3.1 built:
