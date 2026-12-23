@@ -97,7 +97,7 @@ const solAddr = deriveAddress(mnemonic, "solana");
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mnemonic` | `string` | &mdash; | BIP-39 mnemonic phrase |
-| `chain` | `string` | &mdash; | `"evm"`, `"solana"`, `"xrpl"`, `"sui"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"`, `"cardano"` |
+| `chain` | `string` | &mdash; | `"evm"`, `"solana"`, `"xrpl"`, `"sui"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"`, `"cardano"`, `"bsv"` |
 | `index` | `number` | `0` | Account index in derivation path |
 
 **Returns:** `string`
@@ -124,6 +124,7 @@ console.log(wallet.accounts);
 //   { chainId: "cip34:1-764824073", address: "addr1...", derivationPath: "m/1852'/1815'/0'/0/0" }, // payment; stake m/1852'/1815'/0'/2/0
 //   { chainId: "cip34:0-1", address: "addr_test1...", derivationPath: "m/1852'/1815'/0'/0/0" }, // Cardano Pre-production
 //   { chainId: "cip34:0-2", address: "addr_test1...", derivationPath: "m/1852'/1815'/0'/0/0" }, // Cardano Preview
+//   { chainId: "bsv:mainnet", address: "1...", derivationPath: "m/44'/236'/0'/0/0" },
 // ]
 ```
 
@@ -197,7 +198,7 @@ const keys = JSON.parse(keysJson);
 
 #### `importWalletMnemonic(name, mnemonic, passphrase?, index?, vaultPath?)`
 
-Import a wallet from a BIP-39 mnemonic. Derives all 13 chain-family accounts via HD paths.
+Import a wallet from a BIP-39 mnemonic. Derives all 15 chain-family accounts via HD paths.
 
 ```javascript
 const wallet = importWalletMnemonic("imported", "goose puzzle decorate ...");
@@ -216,13 +217,13 @@ Alternatively, provide explicit keys for each curve via `secp256k1Key`, `ed25519
 ```javascript
 // Import an EVM private key — generates a random Ed25519 key for Solana/Sui/TON and a random Ed25519Bip32 key for Cardano
 const wallet = importWalletPrivateKey("from-evm", "4c0883a691...");
-console.log(wallet.accounts.length); // => 15
+console.log(wallet.accounts.length); // => 16
 
 // Import a Solana private key — generates a random secp256k1 key for EVM/BTC/etc and a random Ed25519Bip32 for Cardano.
 const wallet2 = importWalletPrivateKey(
   "from-solana", "9d61b19d...", undefined, undefined, "solana"
 );
-console.log(wallet2.accounts.length); // => 15
+console.log(wallet2.accounts.length); // => 16
 
 // Import explicit keys for all curves
 const wallet3 = importWalletPrivateKey(
@@ -231,7 +232,7 @@ const wallet3 = importWalletPrivateKey(
   "9d61b19d...",    // ed25519 key
   "cafe..."         // ed25519Bip32 key
 );
-console.log(wallet3.accounts.length); // => 15
+console.log(wallet3.accounts.length); // => 16
 ```
 
 | Param | Type | Default | Description |
@@ -240,7 +241,7 @@ console.log(wallet3.accounts.length); // => 15
 | `privateKeyHex` | `string` | &mdash; | Hex-encoded private key (with or without `0x` prefix). Ignored when all three curve keys (`secp256k1Key`, `ed25519Key`, and `ed25519Bip32Key`) are provided. |
 | `passphrase` | `string` | `undefined` | Encryption passphrase |
 | `vaultPath` | `string` | `~/.ows` | Custom vault directory root |
-| `chain` | `string` | `"evm"` | Source chain: `"evm"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"` (secp256k1) or `"solana"`, `"sui"`, `"ton"` (Ed25519) or `"cardano"` (Ed25519-BIP32) |
+| `chain` | `string` | `"evm"` | Source chain: `"evm"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"`, `"bsv"` (secp256k1) or `"solana"`, `"sui"`, `"ton"` (Ed25519) or `"cardano"` (Ed25519-BIP32) |
 | `secp256k1Key` | `string` | `undefined` | Explicit secp256k1 private key (hex). With `ed25519Key`, fills that curve; otherwise overrides random secp256k1 when using a primary `privateKeyHex`. |
 | `ed25519Key` | `string` | `undefined` | Explicit Ed25519 private key (hex). Same pairing rules as `secp256k1Key`. |
 | `ed25519Bip32Key` | `string` | `undefined` | Explicit Ed25519-BIP32 extended private key, 96/192 bytes as hex. Random if omitted. |
@@ -370,6 +371,26 @@ Sign a raw transaction (hex-encoded bytes).
 ```javascript
 const result = signTransaction("agent-treasury", "evm", "02f8...");
 console.log(result.signature);
+```
+
+For BSV, pass an unsigned transaction in [Extended Format](https://bsv.brc.dev/transactions/0030). With [`@bsv/sdk`](https://www.npmjs.com/package/@bsv/sdk):
+
+```javascript
+import { P2PKH, Transaction, UnlockingScript } from "@bsv/sdk";
+
+// `funding` is the transaction that paid the wallet at output `vout`, and `address` the wallet's address.
+const tx = new Transaction();
+tx.addInput({
+  sourceTransaction: funding,
+  sourceOutputIndex: vout,
+  sequence: 0xffffffff,
+  unlockingScript: new UnlockingScript(), // left empty: toHexEF() requires one on every input
+});
+tx.addOutput({ lockingScript: new P2PKH().lock(recipient), satoshis: 1000 });
+tx.addOutput({ lockingScript: new P2PKH().lock(address), satoshis: change });
+
+const { signature } = signTransaction("agent-treasury", "bsv", tx.toHexEF());
+// `signature` is the complete signed transaction, also in Extended Format.
 ```
 
 **Returns:** `SignResult`

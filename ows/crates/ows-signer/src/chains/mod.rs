@@ -1,4 +1,5 @@
 pub mod bitcoin;
+pub mod bsv;
 pub mod cardano;
 pub mod cosmos;
 pub mod evm;
@@ -14,6 +15,7 @@ pub mod tron;
 pub mod xrpl;
 
 pub use self::bitcoin::BitcoinSigner;
+pub use self::bsv::BsvSigner;
 pub use self::cardano::CardanoSigner;
 pub use self::cosmos::CosmosSigner;
 pub use self::evm::EvmSigner;
@@ -38,9 +40,9 @@ use ows_core::{default_chain_for_type, Chain, ChainType};
 /// within a known namespace, so an unsupported network reaches this point as a
 /// `Chain`: `CardanoSigner` reads `chain.chain_id` and rejects a reference it does not
 /// know rather than guessing a network — see [`CardanoSigner::from_chain_id`], and
-/// [`MidnightSigner::from_chain_id`] reads it the same way. The other families whose
-/// address format depends on the network still resolve to one fixed network for every
-/// reference in their namespace.
+/// [`MidnightSigner::from_chain_id`] and [`BsvSigner::from_chain_id`] read it the same
+/// way. The other families whose address format depends on the network still resolve to
+/// one fixed network for every reference in their namespace.
 pub fn signer_for_chain(chain: &Chain) -> Result<Box<dyn ChainSigner>, SignerError> {
     Ok(match chain.chain_type {
         ChainType::Evm => Box::new(EvmSigner),
@@ -57,6 +59,7 @@ pub fn signer_for_chain(chain: &Chain) -> Result<Box<dyn ChainSigner>, SignerErr
         ChainType::Near => Box::new(NearSigner),
         ChainType::Cardano => Box::new(CardanoSigner::from_chain_id(chain.chain_id)?),
         ChainType::Midnight => Box::new(MidnightSigner::from_chain_id(chain.chain_id)),
+        ChainType::Bsv => Box::new(BsvSigner::from_chain_id(chain.chain_id)?),
     })
 }
 

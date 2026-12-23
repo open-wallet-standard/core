@@ -20,7 +20,7 @@ pip install open-wallet-standard           # Python
 
 ## Create a wallet
 
-A single command derives addresses for every chain family the implementation registers (15 accounts in the reference build — EVM through Cardano).
+A single command derives addresses for every chain family the implementation registers (17 accounts in the reference build — EVM through BSV).
 
 ```bash
 ows wallet create --name "agent-treasury"

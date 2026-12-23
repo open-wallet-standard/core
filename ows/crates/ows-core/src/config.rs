@@ -109,6 +109,10 @@ impl Config {
             "midnight:preview:node".into(),
             "https://rpc.preview.midnight.network/".into(),
         );
+        rpc.insert(
+            "bsv:mainnet".into(),
+            "https://arcade-us-1.bsvblockchain.tech".into(),
+        );
         // Optional proof server: `rpc["{chain_id}:prover"]`. Intentionally omitted from defaults —
         // when unset, Midnight proves in-process with the local zkir prover.
         rpc
@@ -319,7 +323,7 @@ mod tests {
     fn test_load_or_default_nonexistent() {
         let config = Config::load_or_default_from(std::path::Path::new("/nonexistent/config.json"));
         // Should have all default RPCs
-        assert_eq!(config.rpc.len(), 29);
+        assert_eq!(config.rpc.len(), 30);
         assert_eq!(config.rpc_url("eip155:1"), Some("https://eth.llamarpc.com"));
         assert_eq!(
             config.rpc_url("near:mainnet"),
@@ -337,6 +341,10 @@ mod tests {
         );
         assert_eq!(config.rpc_url("midnight:mainnet:node"), None);
         assert_eq!(config.rpc_url("midnight:preprod:node"), None);
+        assert_eq!(
+            config.rpc_url("bsv:mainnet"),
+            Some("https://arcade-us-1.bsvblockchain.tech")
+        );
     }
 
     #[test]

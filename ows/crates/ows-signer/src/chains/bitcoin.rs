@@ -171,7 +171,7 @@ impl BitcoinSigner {
 }
 
 /// Encode an integer as a Bitcoin CompactSize (varint).
-fn encode_compact_size(buf: &mut Vec<u8>, n: usize) {
+pub(super) fn encode_compact_size(buf: &mut Vec<u8>, n: usize) {
     if n < 253 {
         buf.push(n as u8);
     } else if n <= 0xFFFF {

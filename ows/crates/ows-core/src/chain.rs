@@ -20,10 +20,11 @@ pub enum ChainType {
     Near,
     Cardano,
     Midnight,
+    Bsv,
 }
 
 /// All supported chain families, used for universal wallet derivation.
-pub const ALL_CHAIN_TYPES: [ChainType; 14] = [
+pub const ALL_CHAIN_TYPES: [ChainType; 15] = [
     ChainType::Evm,
     ChainType::Solana,
     ChainType::Bitcoin,
@@ -38,6 +39,7 @@ pub const ALL_CHAIN_TYPES: [ChainType; 14] = [
     ChainType::Near,
     ChainType::Cardano,
     ChainType::Midnight,
+    ChainType::Bsv,
 ];
 
 /// A specific chain (e.g. "ethereum", "arbitrum") with its family type and CAIP-2 ID.
@@ -243,6 +245,11 @@ pub const KNOWN_CHAINS: &[Chain] = &[
         chain_type: ChainType::Evm,
         chain_id: "eip155:5042",
     },
+    Chain {
+        name: "bsv",
+        chain_type: ChainType::Bsv,
+        chain_id: "bsv:mainnet",
+    },
 ];
 
 /// Parse a chain string into a `Chain`. Accepts:
@@ -307,7 +314,7 @@ pub fn parse_chain(s: &str) -> Result<Chain, String> {
            EVM:     ethereum, base, arbitrum, optimism, polygon, bsc, avalanche, plasma, etherlink\n  \
            Solana:  solana\n  \
            Bitcoin: bitcoin\n  \
-           Other:   cosmos, tron, ton, sui, filecoin, spark, xrpl, nano, near, cardano, cardano-preprod, cardano-preview, midnight\n\n\
+           Other:   cosmos, tron, ton, sui, filecoin, spark, xrpl, nano, near, cardano, cardano-preprod, cardano-preview, midnight, bsv\n\n\
          Or use a CAIP-2 ID (eip155:8453) or bare EVM chain ID (8453)"
     ))
 }
@@ -368,6 +375,7 @@ impl ChainType {
             ChainType::Near => "near",
             ChainType::Cardano => "cip34",
             ChainType::Midnight => "midnight",
+            ChainType::Bsv => "bsv",
         }
     }
 
@@ -388,6 +396,7 @@ impl ChainType {
             ChainType::Near => 397,
             ChainType::Cardano => 1815,
             ChainType::Midnight => 2400,
+            ChainType::Bsv => 236,
         }
     }
 
@@ -408,6 +417,7 @@ impl ChainType {
             "near" => Some(ChainType::Near),
             "cip34" => Some(ChainType::Cardano),
             "midnight" => Some(ChainType::Midnight),
+            "bsv" => Some(ChainType::Bsv),
             _ => None,
         }
     }
@@ -430,6 +440,7 @@ impl fmt::Display for ChainType {
             ChainType::Near => "near",
             ChainType::Cardano => "cardano",
             ChainType::Midnight => "midnight",
+            ChainType::Bsv => "bsv",
         };
         write!(f, "{}", s)
     }
@@ -454,6 +465,7 @@ impl FromStr for ChainType {
             "near" => Ok(ChainType::Near),
             "cardano" => Ok(ChainType::Cardano),
             "midnight" => Ok(ChainType::Midnight),
+            "bsv" => Ok(ChainType::Bsv),
             _ => Err(format!("unknown chain type: {}", s)),
         }
     }
@@ -489,6 +501,7 @@ mod tests {
             (ChainType::Near, "\"near\""),
             (ChainType::Cardano, "\"cardano\""),
             (ChainType::Midnight, "\"midnight\""),
+            (ChainType::Bsv, "\"bsv\""),
         ] {
             let json = serde_json::to_string(&chain).unwrap();
             assert_eq!(json, expected);
@@ -513,6 +526,7 @@ mod tests {
         assert_eq!(ChainType::Near.namespace(), "near");
         assert_eq!(ChainType::Cardano.namespace(), "cip34");
         assert_eq!(ChainType::Midnight.namespace(), "midnight");
+        assert_eq!(ChainType::Bsv.namespace(), "bsv");
     }
 
     #[test]
@@ -531,6 +545,7 @@ mod tests {
         assert_eq!(ChainType::Near.default_coin_type(), 397);
         assert_eq!(ChainType::Cardano.default_coin_type(), 1815);
         assert_eq!(ChainType::Midnight.default_coin_type(), 2400);
+        assert_eq!(ChainType::Bsv.default_coin_type(), 236);
     }
 
     #[test]
@@ -555,6 +570,7 @@ mod tests {
             ChainType::from_namespace("midnight"),
             Some(ChainType::Midnight)
         );
+        assert_eq!(ChainType::from_namespace("bsv"), Some(ChainType::Bsv));
         assert_eq!(ChainType::from_namespace("unknown"), None);
     }
 
@@ -716,6 +732,21 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_chain_bsv() {
+        for input in ["bsv", "BSV", "bsv:mainnet"] {
+            let chain = parse_chain(input).unwrap();
+            assert_eq!(chain.name, "bsv");
+            assert_eq!(chain.chain_type, ChainType::Bsv);
+            assert_eq!(chain.chain_id, "bsv:mainnet");
+        }
+
+        // Another network keeps its own id, so the signer can refuse it.
+        let other = parse_chain("bsv:testnet").unwrap();
+        assert_eq!(other.chain_type, ChainType::Bsv);
+        assert_eq!(other.chain_id, "bsv:testnet");
+    }
+
+    #[test]
     fn test_parse_chain_bare_numeric_known() {
         // "8453" → Base (eip155:8453)
         let chain = parse_chain("8453").unwrap();
@@ -794,7 +825,7 @@ mod tests {
 
     #[test]
     fn test_all_chain_types() {
-        assert_eq!(ALL_CHAIN_TYPES.len(), 14);
+        assert_eq!(ALL_CHAIN_TYPES.len(), 15);
     }
 
     #[test]
@@ -838,5 +869,6 @@ mod tests {
         assert_eq!(chains[13].name, "cardano-preprod");
         assert_eq!(chains[14].name, "cardano-preview");
         assert_eq!(chains[15].chain_type, ChainType::Midnight);
+        assert_eq!(chains[16].chain_type, ChainType::Bsv);
     }
 }

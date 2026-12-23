@@ -79,7 +79,7 @@ OWS_ED25519_BIP32_KEY="cafe..." \
 | `OWS_ED25519_KEY` | Explicit Ed25519 private key via environment variable |
 | `OWS_ED25519_BIP32_KEY` | Explicit Ed25519-BIP32 extended private key (hex) via environment variable |
 
-Private key imports generate all 13 chain-family accounts: the provided key is used for its curve's chains, and random keys fill the other curves (secp256k1, Ed25519, Ed25519-BIP32). Use `OWS_SECP256K1_KEY`, `OWS_ED25519_KEY`, and `OWS_ED25519_BIP32_KEY` together to supply all three curves explicitly.
+Private key imports generate all 14 chain-family accounts: the provided key is used for its curve's chains, and random keys fill the other curves (secp256k1, Ed25519, Ed25519-BIP32). Use `OWS_SECP256K1_KEY`, `OWS_ED25519_KEY`, and `OWS_ED25519_BIP32_KEY` together to supply all three curves explicitly.
 
 ### `ows wallet export`
 
@@ -285,6 +285,8 @@ Sign a raw transaction (hex-encoded bytes).
 ows sign tx --wallet "my-wallet" --chain ethereum --tx "02f8..."
 ows sign tx --wallet "my-wallet" --chain solana --tx "deadbeef..."
 ```
+
+For **BSV**, `--tx` is an unsigned transaction in [Extended Format](https://bsv.brc.dev/transactions/0030) and the output is the complete signed transaction. See [`signTransaction`](sdk-node.md#signtransactionwallet-chain-txhex-passphrase-index-vaultpath) for building one.
 
 | Flag | Description |
 |------|-------------|

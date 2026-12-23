@@ -1,5 +1,7 @@
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 use ows_core::{
@@ -1254,6 +1256,7 @@ fn broadcast(chain: ChainType, rpc_url: &str, signed_bytes: &[u8]) -> Result<Str
         ChainType::Cardano => broadcast_cardano(rpc_url, signed_bytes),
         ChainType::Midnight => ows_midnight::broadcast_sealed(rpc_url, signed_bytes)
             .map_err(|e| OwsLibError::BroadcastFailed(e.to_string())),
+        ChainType::Bsv => broadcast_bsv(rpc_url, signed_bytes),
     }
 }
 
@@ -1492,6 +1495,142 @@ fn broadcast_nano(rpc_url: &str, signed_bytes: &[u8]) -> Result<String, OwsLibEr
     crate::nano_rpc::process_block(rpc_url, &block_json, subtype)
 }
 
+/// How many times a submitted BSV transaction's status is read, and the pause before each read.
+const BSV_STATUS_READS: usize = 10;
+const BSV_STATUS_PAUSE: Duration = Duration::from_secs(1);
+
+/// Send a signed Extended Format transaction through a BSV Broadcaster.
+fn broadcast_bsv(rpc_url: &str, signed_bytes: &[u8]) -> Result<String, OwsLibError> {
+    submit_bsv(rpc_url, signed_bytes, BSV_STATUS_READS, BSV_STATUS_PAUSE)
+}
+
+/// Submit the transaction, then read its status until the network has seen it.
+///
+/// An accepted submission is provisional, and only the status says how it went. A failing status
+/// is not final either: a resubmitted transaction shows its previous refusal until the network
+/// takes it. So only the last read decides. A transaction still on its way by then was accepted
+/// and has not failed, so its id is returned.
+fn submit_bsv(
+    rpc_url: &str,
+    signed_bytes: &[u8],
+    status_reads: usize,
+    status_pause: Duration,
+) -> Result<String, OwsLibError> {
+    // Computed before the request, so the answer is checked against the transaction submitted.
+    let tx_id = ows_signer::chains::BsvSigner::transaction_id(signed_bytes)?;
+    let base_url = rpc_url.trim_end_matches('/');
+    let status_url = format!("{base_url}/tx/{tx_id}");
+    // Unless the submission was refused, the transaction can still reach the network.
+    let unconfirmed = |problem: String| {
+        OwsLibError::BroadcastFailed(format!(
+            "BSV transaction {tx_id} may still be sent, check it before paying again: {problem}"
+        ))
+    };
+
+    let (http_status, response) =
+        curl_bsv(&format!("{base_url}/tx"), Some(&hex::encode(signed_bytes)))
+            .map_err(|e| unconfirmed(format!("no answer from the BSV Broadcaster: {e}")))?;
+    match http_status {
+        200..=299 => {
+            let returned = response["txid"].as_str().unwrap_or("none");
+            if returned != tx_id {
+                return Err(unconfirmed(format!(
+                    "the BSV Broadcaster answered with transaction id {returned}"
+                )));
+            }
+        }
+        // The network has it already. Its status below tells how it fared.
+        400 if bsv_already_known(&response) => {}
+        400..=499 => {
+            return Err(OwsLibError::BroadcastFailed(format!(
+                "BSV transaction {tx_id} was not accepted (HTTP {http_status}): {}",
+                bsv_reason(&response)
+            )));
+        }
+        _ => {
+            return Err(unconfirmed(format!(
+                "HTTP {http_status}: {}",
+                bsv_reason(&response)
+            )));
+        }
+    }
+
+    let mut status = response;
+    for _ in 0..status_reads {
+        if let Some(
+            "SEEN_ON_NETWORK" | "SEEN_MULTIPLE_NODES" | "STUMP_PROCESSING" | "MINED" | "IMMUTABLE",
+        ) = status["txStatus"].as_str()
+        {
+            return Ok(tx_id);
+        }
+        std::thread::sleep(status_pause);
+        // A failed read says nothing about the transaction, so it is not an error.
+        if let Ok((200, latest)) = curl_bsv(&status_url, None) {
+            status = latest;
+        }
+    }
+    match status["txStatus"].as_str() {
+        Some(failing @ ("REJECTED" | "DOUBLE_SPEND_ATTEMPTED" | "PENDING_RETRY")) => {
+            Err(unconfirmed(format!("{failing}: {}", bsv_reason(&status))))
+        }
+        _ => Ok(tx_id),
+    }
+}
+
+/// Whether a refusal only says that the network already has the transaction.
+fn bsv_already_known(response: &serde_json::Value) -> bool {
+    ["reason", "detail", "error"].iter().any(|field| {
+        response[field]
+            .as_str()
+            .is_some_and(|text| text.contains("TX_EXISTS") || text.contains("txn-already-known"))
+    })
+}
+
+/// The reason a BSV Broadcaster gives, from the most specific field that has one.
+fn bsv_reason(response: &serde_json::Value) -> &str {
+    ["reason", "extraInfo", "detail", "error"]
+        .iter()
+        .find_map(|field| response[field].as_str().filter(|text| !text.is_empty()))
+        .unwrap_or("no reason given")
+}
+
+/// POST `body` to a BSV Broadcaster, or GET when there is none. Returns the HTTP status with the
+/// JSON answer: a refusal's reason is in the body, which `curl -f` would discard.
+fn curl_bsv(url: &str, body: Option<&str>) -> Result<(u16, serde_json::Value), String> {
+    let mut command = Command::new("curl");
+    command.args(["-sS", "-w", "\\n%{http_code}", "--url", url]);
+    match body {
+        // Read from stdin, as a large transaction does not fit on a command line.
+        Some(_) => command
+            .args(["--max-time", "30", "-H", "Content-Type: text/plain"])
+            .args(["--data-binary", "@-"])
+            .stdin(Stdio::piped()),
+        None => command.args(["--max-time", "3"]).stdin(Stdio::null()),
+    };
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run curl: {e}"))?;
+    if let (Some(mut stdin), Some(body)) = (child.stdin.take(), body) {
+        // If curl stops reading, its own error below says why.
+        let _ = stdin.write_all(body.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to run curl: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (body, http_status) = stdout.rsplit_once('\n').unwrap_or_default();
+    let http_status = http_status
+        .parse()
+        .map_err(|_| "curl did not report an HTTP status".to_string())?;
+    Ok((http_status, serde_json::from_str(body).unwrap_or_default()))
+}
+
 fn curl_post_json(url: &str, body: &str) -> Result<String, OwsLibError> {
     let output = Command::new("curl")
         .args([
@@ -1530,6 +1669,236 @@ fn extract_json_field(json_str: &str, field: &str) -> Result<String, OwsLibError
         .ok_or_else(|| {
             OwsLibError::BroadcastFailed(format!("no '{field}' in response: {json_str}"))
         })
+}
+
+#[cfg(test)]
+mod bsv_broadcast_tests {
+    use super::*;
+    use mockito::{Matcher, Mock, Server, ServerGuard};
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    // The same transaction before and after signing, made with @bsv/sdk for the first account of
+    // the phrase above.
+    const UNSIGNED_TX: &str = "010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb040000000000ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000";
+    const SIGNED_TX: &str = "010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb04000000006a47304402202e346566b133b02140018a61e4b7611aa438be8c9bab6312cca7ac980cadc64902207980338b22395ee800804280c33a295232c42c9057a2f8f15683d5f1b1b55094412103ded5f2bd986575aa364aafdf80756d8e215752f38a6ab217923a9dc314d37c71ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000";
+    const TX_ID: &str = "46407f102e1564a84bdf7a2cb5683ae16768e2e61188e29290c0d35b25a7ab0a";
+
+    fn mock_submit(server: &mut ServerGuard, status: usize, body: &str) -> Mock {
+        server
+            .mock("POST", "/tx")
+            .match_header("content-type", "text/plain")
+            .match_body(SIGNED_TX)
+            .with_status(status)
+            .with_body(body)
+            .create()
+    }
+
+    fn mock_status(server: &mut ServerGuard, status: usize, body: &str, reads: usize) -> Mock {
+        server
+            .mock("GET", format!("/tx/{TX_ID}").as_str())
+            .with_status(status)
+            .with_body(body)
+            .expect(reads)
+            .create()
+    }
+
+    fn accepted() -> String {
+        format!(r#"{{"txid":"{TX_ID}","status":202,"txStatus":"RECEIVED"}}"#)
+    }
+
+    /// Submit with three status reads and no pause.
+    fn submit(url: &str) -> Result<String, OwsLibError> {
+        submit_bsv(url, &hex::decode(SIGNED_TX).unwrap(), 3, Duration::ZERO)
+    }
+
+    fn submit_error(url: &str) -> String {
+        let err = submit(url).unwrap_err();
+        assert!(matches!(err, OwsLibError::BroadcastFailed(_)), "{err}");
+        err.to_string()
+    }
+
+    #[test]
+    fn bsv_sign_and_send_returns_the_id_once_the_network_has_seen_it() {
+        let dir = tempfile::tempdir().unwrap();
+        import_wallet_mnemonic("bsv-send", PHRASE, None, None, Some(dir.path())).unwrap();
+        let mut server = Server::new();
+        let submitted = mock_submit(&mut server, 202, &accepted());
+        let status = mock_status(&mut server, 200, r#"{"txStatus":"SEEN_ON_NETWORK"}"#, 1);
+
+        let url = format!("{}/", server.url());
+        let result = sign_and_send(
+            "bsv-send",
+            "bsv",
+            UNSIGNED_TX,
+            None,
+            None,
+            Some(&url),
+            Some(dir.path()),
+        )
+        .unwrap();
+
+        assert_eq!(result.tx_hash, TX_ID);
+        submitted.assert();
+        status.assert();
+    }
+
+    #[test]
+    fn bsv_sign_transaction_returns_the_whole_signed_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        import_wallet_mnemonic("bsv-sign", PHRASE, None, None, Some(dir.path())).unwrap();
+        let result =
+            sign_transaction("bsv-sign", "bsv", UNSIGNED_TX, None, None, Some(dir.path())).unwrap();
+        assert_eq!(result.signature, SIGNED_TX);
+        assert_eq!(result.recovery_id, None);
+    }
+
+    #[test]
+    fn bsv_other_networks_are_never_signed_for_or_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        import_wallet_mnemonic("bsv-other", PHRASE, None, None, Some(dir.path())).unwrap();
+        let mut server = Server::new();
+        let request = server.mock("POST", Matcher::Any).expect(0).create();
+
+        for chain in ["bsv:testnet", "bsv:ttn", "bsv:Mainnet"] {
+            let sent = sign_and_send(
+                "bsv-other",
+                chain,
+                UNSIGNED_TX,
+                None,
+                None,
+                Some(&server.url()),
+                Some(dir.path()),
+            );
+            assert!(sent.unwrap_err().to_string().contains("unsupported chain"));
+            let signed = sign_transaction(
+                "bsv-other",
+                chain,
+                UNSIGNED_TX,
+                None,
+                None,
+                Some(dir.path()),
+            );
+            assert!(signed
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported chain"));
+            assert!(derive_address(PHRASE, chain, None).is_err());
+        }
+        request.assert();
+    }
+
+    #[test]
+    fn bsv_broadcast_reports_a_submission_that_failed() {
+        for (http_status, body, message) in [
+            (
+                400,
+                r#"{"error":"validation failed","reason":"fee too low","status":465}"#,
+                "was not accepted (HTTP 400): fee too low",
+            ),
+            // The server may have stored the transaction before it failed.
+            (
+                500,
+                r#"{"error":"failed to submit"}"#,
+                "may still be sent, check it before paying again: HTTP 500: failed to submit",
+            ),
+            (
+                504,
+                "",
+                "may still be sent, check it before paying again: HTTP 504: no reason given",
+            ),
+        ] {
+            let mut server = Server::new();
+            mock_submit(&mut server, http_status, body);
+            let status = mock_status(&mut server, 200, "{}", 0);
+            let err = submit_error(&server.url());
+            assert!(err.contains(&format!("{TX_ID} {message}")), "{err}");
+            status.assert();
+        }
+    }
+
+    #[test]
+    fn bsv_broadcast_rejects_a_missing_or_unrelated_id() {
+        let zeros = "00".repeat(32);
+        let unrelated = format!(r#"{{"txid":"{zeros}"}}"#);
+        for (body, returned) in [("", "none"), ("{}", "none"), (&unrelated, zeros.as_str())] {
+            let mut server = Server::new();
+            mock_submit(&mut server, 202, body);
+            let err = submit_error(&server.url());
+            assert!(err.contains(&format!("{TX_ID} may still be sent")), "{err}");
+            assert!(err.contains(&format!("transaction id {returned}")), "{err}");
+        }
+    }
+
+    #[test]
+    fn bsv_broadcast_reports_a_transaction_that_keeps_failing() {
+        for (body, reason) in [
+            (
+                r#"{"txStatus":"REJECTED","extraInfo":"UTXO_SPENT"}"#,
+                "REJECTED: UTXO_SPENT",
+            ),
+            (
+                r#"{"txStatus":"PENDING_RETRY","extraInfo":"parent not yet accepted"}"#,
+                "PENDING_RETRY: parent not yet accepted",
+            ),
+        ] {
+            // The failure only shows on the last read.
+            let mut server = Server::new();
+            mock_submit(&mut server, 202, &accepted());
+            let pending = mock_status(&mut server, 200, r#"{"txStatus":"RECEIVED"}"#, 2);
+            let failing = mock_status(&mut server, 200, body, 1);
+            let err = submit_error(&server.url());
+            assert!(err.contains(reason), "{err}");
+            assert!(err.contains(&format!("{TX_ID} may still be sent")), "{err}");
+            pending.assert();
+            failing.assert();
+        }
+    }
+
+    #[test]
+    fn bsv_broadcast_reads_past_the_refusal_of_an_earlier_attempt() {
+        let mut server = Server::new();
+        mock_submit(&mut server, 202, &accepted());
+        let earlier = mock_status(&mut server, 200, r#"{"txStatus":"REJECTED"}"#, 2);
+        let seen = mock_status(&mut server, 200, r#"{"txStatus":"SEEN_ON_NETWORK"}"#, 1);
+        assert_eq!(submit(&server.url()).unwrap(), TX_ID);
+        earlier.assert();
+        seen.assert();
+    }
+
+    #[test]
+    fn bsv_broadcast_reads_the_status_of_a_transaction_already_known() {
+        let mut server = Server::new();
+        mock_submit(&mut server, 400, r#"{"error":"txn-already-known"}"#);
+        let status = mock_status(&mut server, 200, r#"{"txStatus":"MINED"}"#, 1);
+        assert_eq!(submit(&server.url()).unwrap(), TX_ID);
+        status.assert();
+    }
+
+    #[test]
+    fn bsv_broadcast_returns_the_id_of_a_transaction_still_on_its_way() {
+        for (http_status, body) in [(404, "{}"), (200, r#"{"txStatus":"ACCEPTED_BY_NETWORK"}"#)] {
+            let mut server = Server::new();
+            mock_submit(&mut server, 202, &accepted());
+            let status = mock_status(&mut server, http_status, body, 3);
+            assert_eq!(submit(&server.url()).unwrap(), TX_ID);
+            status.assert();
+        }
+    }
+
+    #[test]
+    fn bsv_broadcast_without_an_answer_says_the_transaction_may_be_sent() {
+        let err = submit_error("http://127.0.0.1:1");
+        assert!(err.contains(&format!("{TX_ID} may still be sent")), "{err}");
+        assert!(err.contains("no answer"), "{err}");
+    }
+
+    #[test]
+    fn bsv_broadcast_rejects_an_unsigned_transaction_before_any_request() {
+        let unsigned = hex::decode(UNSIGNED_TX).unwrap();
+        let err = broadcast_bsv("http://127.0.0.1:1", &unsigned).unwrap_err();
+        assert!(err.to_string().contains("input 0 is not signed"), "{err}");
+    }
 }
 
 #[cfg(test)]
@@ -1717,6 +2086,7 @@ mod tests {
         let phrase = generate_mnemonic(12).unwrap();
         let chains = [
             "evm", "solana", "bitcoin", "cosmos", "tron", "ton", "sui", "xrpl", "nano", "near",
+            "bsv",
         ];
         for chain in &chains {
             let addr = derive_address(&phrase, chain, None).unwrap();
@@ -1802,6 +2172,7 @@ mod tests {
         // NEAR's V1 sign_message is raw ed25519 (NEP-413 follow-up tracked).
         let chains = [
             "evm", "solana", "bitcoin", "cosmos", "tron", "ton", "spark", "sui", "near", "cardano",
+            "bsv",
         ];
         for chain in &chains {
             let result = sign_message(
@@ -3522,7 +3893,7 @@ mod tests {
 
     #[test]
     fn char_sign_message_all_chain_families() {
-        // Verify sign_message works for every chain family (EVM, Solana, Bitcoin, Cosmos, Tron, TON, Sui, Cardano)
+        // Verify sign_message works for every chain family (EVM, Solana, Bitcoin, Cosmos, Tron, TON, Sui, Cardano, BSV)
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path();
         create_wallet("char-all-chains", None, None, Some(vault)).unwrap();
@@ -3537,6 +3908,7 @@ mod tests {
             ("spark", false),
             ("sui", false),
             ("cardano", false),
+            ("bsv", true),
         ];
         for (chain, has_recovery_id) in &chains {
             let result = sign_message(
