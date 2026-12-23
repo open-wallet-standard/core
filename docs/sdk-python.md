@@ -95,7 +95,7 @@ sol_addr = derive_address(mnemonic, "solana")
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mnemonic` | `str` | &mdash; | BIP-39 mnemonic phrase |
-| `chain` | `str` | &mdash; | `"evm"`, `"solana"`, `"xrpl"`, `"sui"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"ton"`, `"spark"`, `"filecoin"`, `"cardano"` |
+| `chain` | `str` | &mdash; | `"evm"`, `"solana"`, `"xrpl"`, `"sui"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"ton"`, `"spark"`, `"filecoin"`, `"cardano"`, `"bsv"` |
 | `index` | `int` | `0` | Account index in derivation path |
 
 ### Wallet Management
@@ -165,7 +165,7 @@ keys = json.loads(export_wallet("pk-wallet"))
 
 #### `import_wallet_mnemonic(name, mnemonic, passphrase=None, index=None, vault_path=None)`
 
-Import a wallet from a BIP-39 mnemonic. Derives all universal-wallet accounts via HD paths (13 chain families plus Cardano Preprod and Preview).
+Import a wallet from a BIP-39 mnemonic. Derives all universal-wallet accounts via HD paths (15 chain families plus Cardano Preprod and Preview).
 
 ```python
 wallet = import_wallet_mnemonic("imported", "goose puzzle decorate ...")
@@ -173,7 +173,7 @@ wallet = import_wallet_mnemonic("imported", "goose puzzle decorate ...")
 
 #### `import_wallet_private_key(name, private_key_hex, chain=None, passphrase=None, vault_path=None, secp256k1_key=None, ed25519_key=None, ed25519_bip32_key=None)`
 
-Import a wallet from a hex-encoded private key. All chain families are supported (15 accounts, including Cardano Preprod and Preview): the provided key is used for its curve's chains, and random keys are generated for the other curves.
+Import a wallet from a hex-encoded private key. All chain families are supported (16 accounts, including Cardano Preprod and Preview): the provided key is used for its curve's chains, and random keys are generated for the other curves.
 
 The optional `chain` parameter specifies which chain the key originates from to determine the curve. Defaults to `"evm"` (secp256k1).
 
@@ -182,13 +182,13 @@ Alternatively, provide explicit keys for each curve via `secp256k1_key`, `ed2551
 ```python
 # Import an EVM private key — generates random Ed25519 and Ed25519-BIP32 keys for other curves
 wallet = import_wallet_private_key("from-evm", "4c0883a691...")
-print(len(wallet["accounts"]))  # => 15
+print(len(wallet["accounts"]))  # => 16
 
 # Import a Solana private key — generates a random secp256k1 key for EVM/BTC/etc and Ed25519-BIP32 for Cardano.
 wallet = import_wallet_private_key(
     "from-solana", "9d61b19d...", chain="solana"
 )
-print(len(wallet["accounts"]))  # => 15
+print(len(wallet["accounts"]))  # => 16
 
 # Import explicit keys for all curves
 wallet = import_wallet_private_key(
@@ -197,14 +197,14 @@ wallet = import_wallet_private_key(
     ed25519_key="9d61b19d...",
     ed25519_bip32_key="cafe..."
 )
-print(len(wallet["accounts"]))  # => 15
+print(len(wallet["accounts"]))  # => 16
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `name` | `str` | &mdash; | Wallet name |
 | `private_key_hex` | `str` | &mdash; | Hex-encoded private key. Ignored when all three curve keys (`secp256k1Key`, `ed25519Key`, and `ed25519Bip32Key`) are provided. |
-| `chain` | `str` | `"evm"` | Source chain: `"evm"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"` (secp256k1) or `"solana"`, `"sui"`, `"ton"` (Ed25519) or `"cardano"` (Ed25519-BIP32) |
+| `chain` | `str` | `"evm"` | Source chain: `"evm"`, `"bitcoin"`, `"cosmos"`, `"tron"`, `"filecoin"`, `"bsv"` (secp256k1) or `"solana"`, `"sui"`, `"ton"` (Ed25519) or `"cardano"` (Ed25519-BIP32) |
 | `passphrase` | `str` | `None` | Encryption passphrase |
 | `vault_path` | `str` | `None` | Custom vault directory |
 | `secp256k1_key` | `str` | `None` | Explicit secp256k1 private key (hex) |
@@ -310,6 +310,8 @@ Sign a raw transaction (hex-encoded bytes).
 result = sign_transaction("agent-treasury", "evm", "02f8...")
 print(result["signature"])
 ```
+
+For BSV, `tx_hex` is an unsigned transaction in [Extended Format](https://bsv.brc.dev/transactions/0030) and `signature` is the complete signed transaction.
 
 #### `sign_and_send(wallet, chain, tx_hex, passphrase=None, index=None, rpc_url=None, vault_path=None)`
 

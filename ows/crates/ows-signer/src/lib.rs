@@ -236,6 +236,7 @@ mod integration_tests {
             ChainType::Tron,
             ChainType::Spark,
             ChainType::Filecoin,
+            ChainType::Bsv,
         ] {
             let signer = signer_for_chain_type(chain).unwrap();
             let path = signer.default_derivation_path(0);
@@ -280,6 +281,7 @@ mod integration_tests {
             ChainType::Filecoin,
             ChainType::Xrpl,
             ChainType::Cardano,
+            ChainType::Bsv,
         ] {
             let signer = signer_for_chain_type(chain).unwrap();
             assert_eq!(signer.chain_type(), chain);

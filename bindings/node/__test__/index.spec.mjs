@@ -55,7 +55,7 @@ describe('@open-wallet-standard/core', () => {
 
   it('derives addresses for all chains', () => {
     const phrase = generateMnemonic(12);
-    for (const chain of ['evm', 'solana', 'sui', 'bitcoin', 'cosmos', 'tron', 'ton', 'filecoin', 'xrpl', 'nano', 'near', 'cardano']) {
+    for (const chain of ['evm', 'solana', 'sui', 'bitcoin', 'cosmos', 'tron', 'ton', 'filecoin', 'xrpl', 'nano', 'near', 'cardano', 'bsv']) {
       const addr = deriveAddress(phrase, chain);
       assert.ok(addr.length > 0, `address should be non-empty for ${chain}`);
     }
@@ -91,10 +91,10 @@ describe('@open-wallet-standard/core', () => {
 
   // ---- Universal wallet lifecycle ----
 
-  it('creates a universal wallet with 16 accounts', () => {
+  it('creates a universal wallet with 17 accounts', () => {
     const wallet = createWallet('lifecycle-test', undefined, 12, vaultDir);
     assert.equal(wallet.name, 'lifecycle-test');
-    assert.equal(wallet.accounts.length, 16);
+    assert.equal(wallet.accounts.length, 17);
 
     const chainIds = wallet.accounts.map((a) => a.chainId);
     assert.ok(chainIds.some((c) => c.startsWith('eip155:')));
@@ -111,6 +111,7 @@ describe('@open-wallet-standard/core', () => {
     assert.ok(chainIds.some((c) => c.startsWith('near:')));
     assert.ok(chainIds.some((c) => c.startsWith('cip34:')));
     assert.ok(chainIds.some((c) => c.startsWith('midnight:')));
+    assert.ok(chainIds.some((c) => c.startsWith('bsv:')));
 
     // List
     const wallets = listWallets(vaultDir);
@@ -144,7 +145,7 @@ describe('@open-wallet-standard/core', () => {
 
     const wallet = importWalletMnemonic('mn-import', phrase, undefined, undefined, vaultDir);
     assert.equal(wallet.name, 'mn-import');
-    assert.equal(wallet.accounts.length, 16);
+    assert.equal(wallet.accounts.length, 17);
 
     const evmAcct = wallet.accounts.find((a) => a.chainId.startsWith('eip155:'));
     assert.equal(evmAcct.address, expectedEvm);
@@ -157,12 +158,12 @@ describe('@open-wallet-standard/core', () => {
 
   // ---- Private key import (secp256k1) ----
 
-  it('imports a secp256k1 private key with all 15 accounts', () => {
+  it('imports a secp256k1 private key with all 16 accounts', () => {
     const privkey = '4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318';
     const wallet = importWalletPrivateKey('pk-secp', privkey, undefined, vaultDir, 'evm');
 
     assert.equal(wallet.name, 'pk-secp');
-    assert.equal(wallet.accounts.length, 15, 'should have all 15 chain accounts');
+    assert.equal(wallet.accounts.length, 16, 'should have all 16 chain accounts');
 
     // Sign on EVM (provided key's curve)
     const evmSig = signMessage('pk-secp', 'evm', 'hello', undefined, undefined, undefined, vaultDir);
@@ -182,11 +183,11 @@ describe('@open-wallet-standard/core', () => {
 
   // ---- Private key import (ed25519) ----
 
-  it('imports an ed25519 private key with all 15 accounts', () => {
+  it('imports an ed25519 private key with all 16 accounts', () => {
     const privkey = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
     const wallet = importWalletPrivateKey('pk-ed', privkey, undefined, vaultDir, 'solana');
 
-    assert.equal(wallet.accounts.length, 15);
+    assert.equal(wallet.accounts.length, 16);
 
     // Sign on Solana (provided key)
     const solSig = signMessage('pk-ed', 'solana', 'hello', undefined, undefined, undefined, vaultDir);
@@ -205,11 +206,11 @@ describe('@open-wallet-standard/core', () => {
 
   // ---- Private key import (ed25519-bip32) ----
 
-  it('imports an ed25519-bip32 private key with all 15 accounts', () => {
+  it('imports an ed25519-bip32 private key with all 16 accounts', () => {
     const privkey = 'f8a29231ee38d6c5bf715d5bac21c750577aa3798b22d79d65bf97d6fadea15adcd1ee1abdf78bd4be64731a12deb94d3671784112eb6f364b871851fd1c9a247384db9ad6003bbd08b3b1ddc0d07a597293ff85e961bf252b331262eddfad0d';
     const wallet = importWalletPrivateKey('pk-ed-bip32', privkey, undefined, vaultDir, 'cardano');
 
-    assert.equal(wallet.accounts.length, 15);
+    assert.equal(wallet.accounts.length, 16);
 
     // Sign on Cardano (provided key)
     const cardanoSig = signMessage('pk-ed-bip32', 'cardano', 'hello', undefined, undefined, undefined, vaultDir);
@@ -242,7 +243,7 @@ describe('@open-wallet-standard/core', () => {
     );
 
     assert.equal(wallet.name, 'pk-all');
-    assert.equal(wallet.accounts.length, 15, 'should have all 15 chain accounts');
+    assert.equal(wallet.accounts.length, 16, 'should have all 16 chain accounts');
 
     // Sign on EVM (secp256k1 key)
     const evmSig = signMessage('pk-all', 'evm', 'hello', undefined, undefined, undefined, vaultDir);
@@ -273,7 +274,7 @@ describe('@open-wallet-standard/core', () => {
     // XRPL and Nano are excluded here because their signers explicitly do not
     // support generic off-chain message signing without a defined convention.
     // NEAR's V1 sign_message is raw ed25519 over the bytes (NEP-413 is a follow-up).
-    for (const chain of ['evm', 'solana', 'sui', 'bitcoin', 'cosmos', 'tron', 'ton', 'filecoin', 'near']) {
+    for (const chain of ['evm', 'solana', 'sui', 'bitcoin', 'cosmos', 'tron', 'ton', 'filecoin', 'near', 'bsv']) {
       const result = signMessage('all-chain-signer', chain, 'test', undefined, undefined, undefined, vaultDir);
       assert.ok(result.signature.length > 0, `signature should be non-empty for ${chain}`);
     }
@@ -326,6 +327,19 @@ describe('@open-wallet-standard/core', () => {
     }
 
     deleteWallet('tx-signer', vaultDir);
+  });
+
+  it('signs a BSV transaction into the complete signed transaction', () => {
+    const phrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+    importWalletMnemonic('bsv-signer', phrase, undefined, undefined, vaultDir);
+
+    // Made with @bsv/sdk 4.3.0 for this phrase, in Extended Format (BRC-30).
+    const unsigned = '010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb040000000000ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000';
+    const signed = '010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb04000000006a47304402202e346566b133b02140018a61e4b7611aa438be8c9bab6312cca7ac980cadc64902207980338b22395ee800804280c33a295232c42c9057a2f8f15683d5f1b1b55094412103ded5f2bd986575aa364aafdf80756d8e215752f38a6ab217923a9dc314d37c71ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000';
+    const result = signTransaction('bsv-signer', 'bsv', unsigned, undefined, undefined, vaultDir);
+    assert.equal(result.signature, signed);
+
+    deleteWallet('bsv-signer', vaultDir);
   });
 
   it('signs raw hashes and EIP-7702 authorizations in owner mode', () => {

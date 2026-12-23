@@ -111,7 +111,7 @@ Reference it in the policy file:
 | api_key_id | API key UUID |
 | request_type | sign_transaction, sign_message, sign_hash, sign_typed_data or read_balance; always present |
 | transaction | Absent for sign_typed_data and read_balance; branch on request_type, not on this field's absence |
-| transaction.effects | Per-address asset movement; empty unless the chain's signer implements flow analysis (Cardano today) |
+| transaction.effects | Per-address asset movement; empty unless the chain's signer implements flow analysis (Cardano and BSV today) |
 | transaction.effects[].diff | [asset, amount] pairs; amount is a signed decimal string in the smallest unit |
 | transaction.chain_extra | Chain-specific detail effects cannot carry; present only when a chain fills it |
 | transaction.raw_hex | Raw unsigned payload hex |

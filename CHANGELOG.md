@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   hashes, and accept matching JSON/bare hashes with surrounding whitespace or uppercase hex.
 
 ### Added
+- BSV support on `bsv:mainnet`: BIP-44 P2PKH addresses, signing of Extended Format (BRC-30)
+  transactions, "Bitcoin Signed Message" signatures, submission through a BSV Broadcaster, and
+  `TransactionContext.effects` read from the transaction itself
 - NEAR NEP-413 message signing: `sign_nep413_message` (`signNep413Message` in Node) signs
   `sha256(borsh(2^31 + 413) || borsh({ message, nonce, recipient, callbackUrl }))`, byte-for-byte
   what `near-api-js` produces. In agent mode policies see a `sign_message` request whose `raw_hex`
@@ -63,7 +66,7 @@ Rust API:
   network reference), and both it and `signer_for_chain_type` return
   `Result<Box<dyn ChainSigner>, SignerError>`: Cardano rejects a `cip34:` reference it
   does not know (`SignerError::UnsupportedChain`) rather than assuming mainnet
-- New enum variants break downstream exhaustive `match`es: `ChainType::Cardano`,
+- New enum variants break downstream exhaustive `match`es: `ChainType::{Cardano, Bsv}`,
   `Curve::Ed25519Bip32`, `SignerError::{RpcError, UnsupportedChain}`, and
   `PayErrorCode::InvalidData`
 

@@ -81,6 +81,7 @@ Message signing follows chain-specific conventions:
 - **Cosmos**: ADR-036 off-chain signing
 - **Filecoin**: Blake2b-256 hash then secp256k1 signing
 - **NEAR**: Ed25519 signature over the raw message bytes (parity with Solana). [NEP-413](https://github.com/near/NEPs/blob/master/neps/nep-0413.md) messages have their own operation, `signNep413Message` (below). Transaction signing is `Ed25519(SHA-256(borsh(Transaction)))`; `encode_signed_transaction` returns `borsh(Transaction) || 0x00 || sig64` (the canonical `borsh(SignedTransaction)`).
+- **BSV**: secp256k1 signature over the "Bitcoin Signed Message" double SHA-256 digest, returned as 65 bytes: a header (31 + recovery id, for a compressed public key), then `r` and `s`. Transactions are signed from [Extended Format](https://bsv.brc.dev/transactions/0030) (BRC-30), which carries the amount and locking script each signature covers. Every input must be locked to the wallet's address, and `signature` is the complete signed transaction, also in Extended Format.
 
 ### `signTypedData(request: SignTypedDataRequest): Promise<SignMessageResult>`
 

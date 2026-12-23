@@ -40,7 +40,7 @@ def test_derive_address_ethereum():
 
 def test_derive_address_all_supported_chains():
     phrase = ows.generate_mnemonic(12)
-    for chain in ["evm", "solana", "sui", "bitcoin", "cosmos", "tron", "ton", "filecoin", "xrpl", "nano", "near", "cardano"]:
+    for chain in ["evm", "solana", "sui", "bitcoin", "cosmos", "tron", "ton", "filecoin", "xrpl", "nano", "near", "cardano", "bsv"]:
         address = ows.derive_address(phrase, chain)
         assert len(address) > 0
 
@@ -49,7 +49,7 @@ def test_create_and_list_wallets(vault_dir):
     wallet = ows.create_wallet("test-wallet", vault_path_opt=vault_dir)
     assert wallet["name"] == "test-wallet"
     assert isinstance(wallet["accounts"], list)
-    assert len(wallet["accounts"]) == 16
+    assert len(wallet["accounts"]) == 17
 
     # Verify each chain family is present
     chain_ids = [a["chain_id"] for a in wallet["accounts"]]
@@ -66,6 +66,7 @@ def test_create_and_list_wallets(vault_dir):
     assert any(c.startswith("nano:") for c in chain_ids)
     assert any(c.startswith("near:") for c in chain_ids)
     assert any(c.startswith("cip34:") for c in chain_ids)
+    assert any(c.startswith("bsv:") for c in chain_ids)
 
     wallets = ows.list_wallets(vault_path_opt=vault_dir)
     assert len(wallets) == 1
@@ -112,7 +113,7 @@ def test_import_wallet_mnemonic(vault_dir):
         "imported", phrase, vault_path_opt=vault_dir
     )
     assert wallet["name"] == "imported"
-    assert len(wallet["accounts"]) == 16
+    assert len(wallet["accounts"]) == 17
 
     # EVM account should match derived address
     evm_account = next(a for a in wallet["accounts"] if a["chain_id"].startswith("eip155:"))
@@ -128,6 +129,17 @@ def test_sign_transaction(vault_dir):
     )
     assert len(result["signature"]) > 0
     assert result["recovery_id"] is not None
+
+
+def test_sign_bsv_transaction(vault_dir):
+    phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    ows.import_wallet_mnemonic("bsv-signer", phrase, vault_path_opt=vault_dir)
+
+    # Made with @bsv/sdk 4.3.0 for this phrase, in Extended Format (BRC-30).
+    unsigned = "010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb040000000000ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000"
+    signed = "010000000000000000ef01ed2b5d1f8fb891803102035a5fc92451da16b5fa747ff902dfbe598edbcbfb04000000006a47304402202e346566b133b02140018a61e4b7611aa438be8c9bab6312cca7ac980cadc64902207980338b22395ee800804280c33a295232c42c9057a2f8f15683d5f1b1b55094412103ded5f2bd986575aa364aafdf80756d8e215752f38a6ab217923a9dc314d37c71ffffffff50c30000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac02409c0000000000001976a914751e76e8199196d454941c45d1b3a323f1433bd688acf9260000000000001976a914c674ac8e0534044717c9ee450d5d9f25e243645088ac00000000"
+    result = ows.sign_transaction("bsv-signer", "bsv", unsigned, vault_path_opt=vault_dir)
+    assert result["signature"] == signed
 
 
 def test_sign_message(vault_dir):

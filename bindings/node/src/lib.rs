@@ -114,7 +114,7 @@ pub fn import_wallet_mnemonic(
 }
 
 /// Import a wallet from a hex-encoded private key.
-/// All OWS chain families are supported (15 accounts per `create_wallet`: 13 families plus Cardano Preprod and Preview). The provided key is used for its curve's chains,
+/// All OWS chain families except Midnight are supported (16 accounts: 14 families plus Cardano Preprod and Preview). The provided key is used for its curve's chains,
 /// and random keys are generated for the other curves (three curves: secp256k1, Ed25519, Ed25519-BIP32).
 /// The optional `chain` parameter specifies the key's source chain (e.g. "evm", "solana")
 /// to determine which curve it uses. Defaults to "evm" (secp256k1).

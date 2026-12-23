@@ -42,6 +42,7 @@ OWS groups chains into families that share a cryptographic curve and address der
 | NEAR | ed25519 | 397 | `m/44'/397'/{index}'` | 64-char lowercase hex of pubkey (implicit account) | `near` |
 | Cardano | Ed25519-BIP32 (CIP-1852) | 1815 | Payment `m/1852'/1815'/{index}'/0/0` + stake `m/1852'/1815'/{index}'/2/0` | Shelley Bech32 base (`addr1…` mainnet; `addr_test1…` testnets) | `cip34` |
 | Midnight (unshielded/Night) | secp256k1 (Schnorr) | [2400](https://github.com/satoshilabs/slips/blob/master/slip-0044.md) (BIP-44) | `m/44'/2400'/{index}'/0/0` (unshielded); shielded `.../3/0`; dust `.../2/0` | Bech32m `mn_addr1...` (mainnet), `mn_addr_<network>1...` otherwise, e.g. `mn_addr_preview1...` (SHA-256 of x-only pubkey) | `midnight` |
+| BSV | secp256k1 | 236 | `m/44'/236'/0'/0/{index}` | Base58Check P2PKH (`1...`) | `bsv` |
 
 
 ## Known Networks
@@ -86,6 +87,7 @@ Each network has a canonical chain identifier. Endpoint discovery and transport 
 | Midnight | `midnight:mainnet` |
 | Midnight Preview | `midnight:preview` |
 | Midnight Preprod | `midnight:preprod` |
+| BSV | `bsv:mainnet` |
 
 Implementations MAY ship convenience endpoint defaults, but those defaults are deployment choices rather than OWS interoperability requirements.
 
@@ -126,6 +128,7 @@ cardano-preview  → cip34:0-2
 midnight         → midnight:mainnet
 midnight-preview → midnight:preview
 midnight-preprod → midnight:preprod
+bsv              → bsv:mainnet
 ```
 
 Aliases MUST be resolved to full CAIP-2 identifiers before any processing. They MUST NOT appear in wallet files, policy files, or audit logs.
@@ -152,7 +155,8 @@ Master Seed (512 bits via PBKDF2)
     ├── m/44'/461'/0'/0/0   → Filecoin Account 0
     ├── m/44'/397'/0'       → NEAR Account 0
     ├── m/1852'/1815'/0'/0/0 → Cardano payment key 0 (base address combines stake key `m/1852'/1815'/0'/2/0`)
-    └── m/44'/2400'/0'/0/0  → Midnight Account 0 (unshielded/Night; shielded …/3/0, dust …/2/0)
+    ├── m/44'/2400'/0'/0/0  → Midnight Account 0 (unshielded/Night; shielded …/3/0, dust …/2/0)
+    └── m/44'/236'/0'/0/0   → BSV Account 0
 ```
 
 For mnemonic-based wallets, a single mnemonic derives accounts across all supported chains. Those wallet files store the encrypted mnemonic, and the signer derives the appropriate private key using each chain's coin type and derivation path. Wallets imported from raw private keys instead store encrypted curve-key material directly.
