@@ -30,19 +30,24 @@ pub trait WalletAccess: Send + Sync {
     /// Returns the signature as a hex string with `0x` prefix.
     fn sign_payload(&self, scheme: &str, network: &str, payload: &str) -> Result<String, PayError>;
 
-    /// Send `amount` (in the chain's smallest unit) of the native asset to
-    /// `to` and wait until the network has accepted it.
+    /// Build and sign a send of `amount` (in the chain's smallest unit) of the
+    /// native asset to `to`, and return the signed block WITHOUT publishing it.
     ///
-    /// Used by schemes where the payment is an on-chain transfer made before
-    /// the request is retried (e.g. `"exact"` on `nano:mainnet`). Returns the
-    /// transaction (block) hash.
+    /// Used by schemes where the server publishes the payer's signed transfer
+    /// (e.g. `"exact"` on `nano:mainnet`, whose payload is `{ "block": {...} }`
+    /// per the x402nano exact scheme). Returns the block as JSON.
     ///
     /// The default implementation supports no chain.
-    fn send_native(&self, network: &str, to: &str, amount: &str) -> Result<String, PayError> {
+    fn sign_native_send(
+        &self,
+        network: &str,
+        to: &str,
+        amount: &str,
+    ) -> Result<serde_json::Value, PayError> {
         let _ = (to, amount);
         Err(PayError::new(
             PayErrorCode::UnsupportedChain,
-            format!("wallet cannot send native payments on {network}"),
+            format!("wallet cannot sign native payments on {network}"),
         ))
     }
 }

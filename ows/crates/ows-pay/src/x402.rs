@@ -202,9 +202,11 @@ fn build_evm_exact(
 
 /// Build a Nano "exact" payment.
 ///
-/// Nano has no transfer authorization to sign, so the wallet publishes a send
-/// block of `amount` raw (10^30 raw = 1 XNO) to `payTo` and the payload
-/// carries its hash for the server to verify: `{ "blockHash": "<hex>" }`.
+/// Nano has no transfer authorization to sign, so the wallet signs (and does
+/// not publish) a send block of `amount` raw (10^30 raw = 1 XNO) to `payTo`,
+/// and the payload carries it for the server to verify and publish:
+/// `{ "block": { "type": "state", ... } }`, as in the x402nano exact scheme
+/// (https://github.com/x402nano/schemes/blob/main/exact.md).
 fn build_nano_exact(
     wallet: &dyn WalletAccess,
     req: &PaymentRequirements,
@@ -220,9 +222,9 @@ fn build_nano_exact(
         ));
     }
 
-    let block_hash = wallet.send_native(network, &req.pay_to, &req.amount)?;
+    let block = wallet.sign_native_send(network, &req.pay_to, &req.amount)?;
 
-    let inner = serde_json::json!({ "blockHash": block_hash });
+    let inner = serde_json::json!({ "block": block });
     let payload = wrap_payload(req, x402_version, resource, inner);
 
     let payment_info = PaymentInfo {
@@ -571,11 +573,23 @@ mod tests {
     }
 
     const NANO_PAY_TO: &str = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3";
-    const NANO_BLOCK_HASH: &str =
-        "991CF190094C00F0B68E2E5F75F6BEE95A2E0BD93CEAA4A6734DB9F19B728948";
 
-    /// EVM + Nano wallet whose `send_native` records the call instead of
-    /// publishing a block, or fails with `send_error` if set.
+    fn nano_block() -> serde_json::Value {
+        serde_json::json!({
+            "type": "state",
+            "account": "nano_1111111111111111111111111111111111111111111111111111hifc8npp",
+            "previous": "11".repeat(32),
+            "representative": NANO_PAY_TO,
+            "balance": "1",
+            "link": "22".repeat(32),
+            "link_as_account": NANO_PAY_TO,
+            "signature": "33".repeat(64),
+            "work": "0000000000000000"
+        })
+    }
+
+    /// EVM + Nano wallet whose `sign_native_send` records the call and returns
+    /// a fixed block, or fails with `send_error` if set.
     #[derive(Default)]
     struct NanoWallet {
         sent: std::sync::Mutex<Vec<(String, String, String)>>,
@@ -598,7 +612,12 @@ mod tests {
         ) -> Result<String, PayError> {
             Ok("0xdeadbeef".into())
         }
-        fn send_native(&self, network: &str, to: &str, amount: &str) -> Result<String, PayError> {
+        fn sign_native_send(
+            &self,
+            network: &str,
+            to: &str,
+            amount: &str,
+        ) -> Result<serde_json::Value, PayError> {
             if let Some(code) = self.send_error {
                 return Err(PayError::new(code, "send failed"));
             }
@@ -606,7 +625,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((network.into(), to.into(), amount.into()));
-            Ok(NANO_BLOCK_HASH.into())
+            Ok(nano_block())
         }
     }
 
@@ -1072,7 +1091,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn build_nano_exact_sends_and_returns_block_hash() {
+    fn build_nano_exact_signs_and_carries_block() {
         let wallet = NanoWallet::default();
         let req = nano_requirement();
         let (payload, info) = build_nano_exact(&wallet, &req, "nano:mainnet", 1, None).unwrap();
@@ -1091,10 +1110,8 @@ mod tests {
         };
         assert_eq!(v1.scheme, "exact");
         assert_eq!(v1.network, "nano:mainnet");
-        assert_eq!(
-            v1.payload,
-            serde_json::json!({ "blockHash": NANO_BLOCK_HASH })
-        );
+        assert_eq!(v1.payload, serde_json::json!({ "block": nano_block() }));
+        assert!(v1.payload.get("blockHash").is_none());
         assert_eq!(info.amount, "0.001 XNO");
         assert_eq!(info.network, "nano");
         assert_eq!(info.token, "XNO");
@@ -1109,7 +1126,7 @@ mod tests {
         assert_eq!(encoded["x402Version"], 2);
         assert_eq!(encoded["accepted"]["network"], "nano:mainnet");
         assert_eq!(encoded["accepted"]["payTo"], NANO_PAY_TO);
-        assert_eq!(encoded["payload"]["blockHash"], NANO_BLOCK_HASH);
+        assert_eq!(encoded["payload"]["block"], nano_block());
     }
 
     #[test]
@@ -1153,9 +1170,9 @@ mod tests {
     }
 
     #[test]
-    fn default_send_native_is_unsupported() {
+    fn default_sign_native_send_is_unsupported() {
         let err = EvmWallet
-            .send_native("nano:mainnet", NANO_PAY_TO, "1")
+            .sign_native_send("nano:mainnet", NANO_PAY_TO, "1")
             .unwrap_err();
         assert_eq!(err.code, PayErrorCode::UnsupportedChain);
     }
@@ -1283,7 +1300,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pay_nano_exact_sends_block_hash() {
+    async fn pay_nano_exact_sends_signed_block() {
         let x402 = serde_json::json!({
             "x402Version": 2,
             "accepts": [
@@ -1307,7 +1324,8 @@ mod tests {
         match decode_payment_payload(&header_value(&retry_request, "payment-signature")) {
             PaymentPayload::V2(v2) => {
                 assert_eq!(v2.accepted.network, "nano:mainnet");
-                assert_eq!(v2.payload["blockHash"], NANO_BLOCK_HASH);
+                assert_eq!(v2.payload["block"], nano_block());
+                assert!(v2.payload.get("blockHash").is_none());
             }
             PaymentPayload::V1(_) => panic!("expected v2 payload"),
         }

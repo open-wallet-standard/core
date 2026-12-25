@@ -3,7 +3,7 @@ use crate::CliError;
 use ows_core::ChainType;
 use ows_lib::nano_rpc::NanoAccountInfo;
 use ows_pay::{PayError, PayErrorCode};
-use ows_signer::chains::nano::{build_state_block, nano_pubkey_from_address};
+use ows_signer::chains::nano::{build_state_block, nano_address, nano_pubkey_from_address};
 
 /// Concrete WalletAccess backed by ows-lib.
 struct OwsLibWallet {
@@ -84,7 +84,12 @@ impl ows_pay::WalletAccess for OwsLibWallet {
         }
     }
 
-    fn send_native(&self, network: &str, to: &str, amount: &str) -> Result<String, PayError> {
+    fn sign_native_send(
+        &self,
+        network: &str,
+        to: &str,
+        amount: &str,
+    ) -> Result<serde_json::Value, PayError> {
         let chain = ows_core::parse_chain(network)
             .map_err(|e| PayError::new(PayErrorCode::UnsupportedChain, e))?;
         if chain.chain_type != ChainType::Nano || chain.chain_id != "nano:mainnet" {
@@ -108,18 +113,59 @@ impl ows_pay::WalletAccess for OwsLibWallet {
 
         let block = nano_send_block(&from, &info, to, amount)?;
 
-        let result = ows_lib::sign_and_send(
+        // Sign only: the server verifies and publishes the block (x402nano exact).
+        let signed = ows_lib::sign_transaction(
             &self.wallet_name,
             network,
             &hex::encode(block),
             Some(&self.passphrase),
             None,
-            Some(&rpc_url),
             None,
         )
         .map_err(|e| PayError::new(PayErrorCode::SigningFailed, e.to_string()))?;
-        Ok(result.tx_hash)
+        let work = ows_lib::nano_rpc::work_generate(
+            &rpc_url,
+            &info.frontier,
+            ows_lib::nano_rpc::SEND_DIFFICULTY,
+        )
+        .map_err(|e| PayError::new(PayErrorCode::HttpTransport, e.to_string()))?;
+        nano_block_json(&block, &signed.signature, &work)
     }
+}
+
+/// The x402nano `payload.block` object for a signed 176-byte state block.
+fn nano_block_json(
+    block: &[u8; 176],
+    signature: &str,
+    work: &str,
+) -> Result<serde_json::Value, PayError> {
+    let invalid = |msg: String| PayError::new(PayErrorCode::InvalidData, msg);
+    let key = |range: std::ops::Range<usize>| -> [u8; 32] {
+        block[range].try_into().expect("32-byte field")
+    };
+    if hex::decode(signature).map(|b| b.len()) != Ok(64) {
+        return Err(invalid(format!(
+            "expected a 64-byte signature, got {signature:?}"
+        )));
+    }
+    if work.len() != 16 || hex::decode(work).is_err() {
+        return Err(invalid(format!(
+            "expected 16 hex digits of work, got {work:?}"
+        )));
+    }
+    let balance = u128::from_be_bytes(block[128..144].try_into().expect("16-byte balance"));
+    let link = key(144..176);
+    Ok(serde_json::json!({
+        "type": "state",
+        "account": nano_address(&key(32..64)),
+        "previous": hex::encode_upper(&block[64..96]),
+        "representative": nano_address(&key(96..128)),
+        "balance": balance.to_string(),
+        "link": hex::encode_upper(link),
+        "link_as_account": nano_address(&link),
+        "signature": signature.to_uppercase(),
+        "work": work.to_lowercase(),
+    }))
 }
 
 /// Build the unsigned 176-byte state block that sends `amount` raw from
@@ -256,7 +302,6 @@ pub fn discover(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ows_signer::chains::nano::nano_address;
 
     fn info(balance: &str) -> NanoAccountInfo {
         NanoAccountInfo {
@@ -297,24 +342,69 @@ mod tests {
     }
 
     #[test]
-    fn send_native_rejects_non_nano_before_touching_wallet() {
+    fn sign_native_send_rejects_non_nano_before_touching_wallet() {
         let wallet = OwsLibWallet {
             wallet_name: "does-not-exist".into(),
             passphrase: String::new(),
         };
-        let err =
-            ows_pay::WalletAccess::send_native(&wallet, "eip155:8453", "0xabc", "1").unwrap_err();
+        let err = ows_pay::WalletAccess::sign_native_send(&wallet, "eip155:8453", "0xabc", "1")
+            .unwrap_err();
         assert_eq!(err.code, PayErrorCode::UnsupportedChain);
     }
 
     #[test]
-    fn send_native_rejects_unknown_nano_network_before_touching_wallet() {
+    fn sign_native_send_rejects_unknown_nano_network_before_touching_wallet() {
         let wallet = OwsLibWallet {
             wallet_name: "does-not-exist".into(),
             passphrase: String::new(),
         };
-        let err =
-            ows_pay::WalletAccess::send_native(&wallet, "nano:testnet", "nano_1", "1").unwrap_err();
+        let err = ows_pay::WalletAccess::sign_native_send(&wallet, "nano:testnet", "nano_1", "1")
+            .unwrap_err();
         assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+    }
+
+    #[test]
+    fn nano_block_json_is_the_x402nano_block() {
+        let from = nano_address(&[1u8; 32]);
+        let to = nano_address(&[2u8; 32]);
+        let block = nano_send_block(&from, &info("1000"), &to, "250").unwrap();
+        let sig = "ab".repeat(64);
+        let v = nano_block_json(&block, &sig, "0123456789ABCDEF").unwrap();
+        assert_eq!(v["type"], "state");
+        assert_eq!(v["account"], from);
+        assert_eq!(v["previous"], "11".repeat(32));
+        assert_eq!(v["representative"], nano_address(&[3u8; 32]));
+        assert_eq!(v["balance"], "750");
+        assert_eq!(v["link"], "02".repeat(32));
+        assert_eq!(v["link_as_account"], to);
+        assert_eq!(v["signature"], "AB".repeat(64));
+        assert_eq!(v["work"], "0123456789abcdef");
+        // The keys are exactly the x402nano exact-scheme block fields.
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "account",
+                "balance",
+                "link",
+                "link_as_account",
+                "previous",
+                "representative",
+                "signature",
+                "type",
+                "work"
+            ]
+        );
+    }
+
+    #[test]
+    fn nano_block_json_refuses_bad_signature_or_work() {
+        let from = nano_address(&[1u8; 32]);
+        let to = nano_address(&[2u8; 32]);
+        let block = nano_send_block(&from, &info("1000"), &to, "250").unwrap();
+        assert!(nano_block_json(&block, "ab", "0123456789abcdef").is_err());
+        assert!(nano_block_json(&block, &"ab".repeat(64), "xyz").is_err());
+        assert!(nano_block_json(&block, &"ab".repeat(64), "0123456789abcdeg").is_err());
     }
 }
