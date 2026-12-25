@@ -14,8 +14,10 @@ pub fn resolve_chain_type(network: &str) -> Option<ChainType> {
         return Some(chain.chain_type);
     }
     // Fallback: extract namespace from CAIP-2 for unregistered chains.
+    // Nano is never resolved by namespace: `parse_chain` refuses every Nano
+    // network other than `nano:mainnet`.
     let ns = network.split(':').next()?;
-    ChainType::from_namespace(ns)
+    ChainType::from_namespace(ns).filter(|ct| *ct != ChainType::Nano)
 }
 
 /// Human-readable name for a network. Falls back to the raw string.
@@ -60,6 +62,12 @@ mod tests {
     #[test]
     fn resolve_bare_unknown() {
         assert_eq!(resolve_chain_type("foochain"), None);
+    }
+
+    #[test]
+    fn resolve_unknown_nano_network() {
+        assert_eq!(resolve_chain_type("nano:mainnet"), Some(ChainType::Nano));
+        assert_eq!(resolve_chain_type("nano:testnet"), None);
     }
 
     #[test]

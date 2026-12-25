@@ -1125,6 +1125,26 @@ mod tests {
     }
 
     #[test]
+    fn unknown_nano_network_is_never_sent() {
+        let wallet = NanoWallet::default();
+        let mut req = nano_requirement();
+        req.network = "nano:testnet".into();
+        let err = build_signed_payment(&wallet, &req, &req.network, 1, None).unwrap_err();
+        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+        assert!(wallet.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pick_skips_unknown_nano_network() {
+        let mut nano = nano_requirement();
+        nano.network = "nano:testnet".into();
+        let reqs = vec![nano, base_requirement()];
+        let (picked, network) = pick_payment_option(&NanoWallet::default(), &reqs).unwrap();
+        assert_eq!(picked.network, base_requirement().network);
+        assert_eq!(network, "eip155:8453");
+    }
+
+    #[test]
     fn build_signed_payment_unsupported_exact_chain() {
         let mut req = base_requirement();
         req.network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".into();

@@ -87,7 +87,7 @@ impl ows_pay::WalletAccess for OwsLibWallet {
     fn send_native(&self, network: &str, to: &str, amount: &str) -> Result<String, PayError> {
         let chain = ows_core::parse_chain(network)
             .map_err(|e| PayError::new(PayErrorCode::UnsupportedChain, e))?;
-        if chain.chain_type != ChainType::Nano {
+        if chain.chain_type != ChainType::Nano || chain.chain_id != "nano:mainnet" {
             return Err(PayError::new(
                 PayErrorCode::UnsupportedChain,
                 format!("native payments are not supported on {network}"),
@@ -304,6 +304,17 @@ mod tests {
         };
         let err =
             ows_pay::WalletAccess::send_native(&wallet, "eip155:8453", "0xabc", "1").unwrap_err();
+        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+    }
+
+    #[test]
+    fn send_native_rejects_unknown_nano_network_before_touching_wallet() {
+        let wallet = OwsLibWallet {
+            wallet_name: "does-not-exist".into(),
+            passphrase: String::new(),
+        };
+        let err =
+            ows_pay::WalletAccess::send_native(&wallet, "nano:testnet", "nano_1", "1").unwrap_err();
         assert_eq!(err.code, PayErrorCode::UnsupportedChain);
     }
 }
