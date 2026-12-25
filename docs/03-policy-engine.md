@@ -246,8 +246,8 @@ The base JSON object available to policy evaluation:
 | `chain_id` | string | yes | CAIP-2 chain identifier |
 | `wallet_id` | string | yes | Wallet ID in scope for this request |
 | `api_key_id` | string | yes | The ID of the API key making this request |
-| `request_type` | string | yes | Which operation is being authorized: `sign_transaction`, `sign_message`, `sign_hash`, or `sign_typed_data`. **Branch on this**, not on which optional fields are populated. |
-| `transaction` | object | no | The signing payload. Present for `sign_transaction`, `sign_message`, and `sign_hash`; omitted for `sign_typed_data`, which exposes its payload via `typed_data.raw_json` instead. See below. |
+| `request_type` | string | yes | Which operation is being authorized: `sign_transaction`, `sign_message`, `sign_hash`, `sign_typed_data`, or `read_balance` (unsealing an account key to read balances, which produces no signature). **Branch on this**, not on which optional fields are populated. |
+| `transaction` | object | no | The signing payload. Present for `sign_transaction`, `sign_message`, and `sign_hash`; omitted for `sign_typed_data`, which exposes its payload via `typed_data.raw_json` instead, and for `read_balance`, which signs nothing. See below. |
 | `spending` | object | yes | Lightweight spending metadata currently exposed by the engine |
 | `timestamp` | string | yes | ISO 8601 timestamp of the signing request |
 
@@ -260,11 +260,13 @@ For executable policies, the engine injects `policy_config` into the JSON payloa
 | `effects` | array | yes | Per-address asset movement the transaction causes. Empty on chains whose signer does not implement flow analysis. |
 | `effects[].address` | string | yes | The address whose balance changes |
 | `effects[].diff` | array | yes | `[asset, amount]` pairs. `amount` is a **signed decimal string** in the asset's smallest unit, so it has no upper bound — parse it with `int()` / `BigInt()`, never as a JSON number. The reserved asset id `"lovelace"` denotes ADA; a Cardano native asset is keyed by its hex policy id concatenated with its hex asset name. |
-| `raw_hex` | string | yes | The raw unsigned payload: the transaction bytes for `sign_transaction`, the message bytes for `sign_message`, the pre-image for `sign_hash` |
-| `chain_extra` | object | no | Chain-specific detail that `effects` cannot carry. Present only when a chain populates it; see the chain's own document (Cardano puts contingent collateral loss in `chain_extra.collateral_effects`). |
+| `raw_hex` | string | yes | The raw unsigned payload: the transaction bytes for `sign_transaction`, the message bytes for `sign_message` (for a NEAR NEP-413 message, the tagged pre-image `borsh(2^31 + 413) \|\| borsh(payload)`), the pre-image for `sign_hash` |
+| `chain_extra` | object | no | Chain-specific detail that `effects` cannot carry. Present only when a chain populates it; see the chain's own document (Cardano puts contingent collateral loss in `chain_extra.collateral_effects`; a NEAR NEP-413 message carries its decoded fields with `kind: "nep413_message"`). |
 | `data` | string | no | Reserved for calldata. Not populated by any chain in the reference implementation. |
 
 Only chains whose signer overrides `make_transaction_context` fill `effects`; today that is Cardano. Everywhere else — EVM included — `effects` is empty and `raw_hex` is the whole payload, so a policy that needs parsed transaction fields has to decode `raw_hex` itself.
+
+Midnight also leaves `effects` empty, but a cap can still see its movement. The wallet plans a Midnight transaction only after the first policy pass, then runs the key's policies a second time with its own wallet-relative movement, per execution segment, in `chain_extra.segment_effects`. A cap meant to cover Midnight reads that field at the second pass. It tells the first pass by what the request is, a `sign_transaction` on a `midnight:` chain, and never by `chain_extra` being absent: `chain_extra` is just as absent for a message signature, a balance read and every other chain the same wallet signs for, so a cap that allows whenever it is missing lets the key sign all of those without a limit. See "Effect-aware policies" in `docs/midnight.md`.
 
 > **Earlier versions documented `transaction.to` and `transaction.value`.** Both fields existed on the struct but were never populated by any chain, on any code path, so a policy reading them always saw `null`. They are removed in favour of `effects`; nothing that worked has stopped working.
 
@@ -377,6 +379,11 @@ limit = int(config.get("max_lovelace_out", "0"))
 if ctx["request_type"] == "sign_typed_data":
     # Typed data carries no transaction context, so a spending cap cannot bound it.
     json.dump({"allow": False, "reason": "typed data signing is not permitted"}, sys.stdout)
+    sys.exit(0)
+
+if ctx["request_type"] == "read_balance":
+    # Reading balances moves nothing, so there is nothing to cap.
+    json.dump({"allow": True}, sys.stdout)
     sys.exit(0)
 
 tx = ctx["transaction"]

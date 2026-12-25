@@ -19,6 +19,7 @@ import {
   signMessage,
   signHash,
   signAuthorization,
+  signNep413Message,
   signTypedData,
   createPolicy,
   listPolicies,
@@ -60,12 +61,40 @@ describe('@open-wallet-standard/core', () => {
     }
   });
 
+  it('routes Midnight address derivation through the binding', () => {
+    const phrase = generateMnemonic(12);
+
+    // Address derivation reaches the Midnight signer and re-encodes per network HRP.
+    const preview = deriveAddress(phrase, 'midnight:preview');
+    assert.ok(preview.startsWith('mn_addr_preview1'), `expected preview HRP, got ${preview}`);
+    const mainnet = deriveAddress(phrase, 'midnight:mainnet');
+    assert.ok(mainnet.startsWith('mn_addr1'), `expected mainnet HRP, got ${mainnet}`);
+  });
+
+  it('signs a Midnight message through the binding, sealing no transaction', () => {
+    const phrase = generateMnemonic(12);
+
+    // Owner-mode message signing works through the binding (BIP-340, x-only pubkey prefixed
+    // to the signature → 96 bytes → 192 hex chars), and the SignResult carries the
+    // Midnight-only `transaction` field — undefined for a message (only `sign tx` seals a tx).
+    // Uses an isolated vault so it doesn't perturb the shared-vault wallet-count assertions.
+    const mnVault = mkdtempSync(join(tmpdir(), 'ows-node-mn-'));
+    try {
+      importWalletMnemonic('mn-node', phrase, undefined, undefined, mnVault);
+      const result = signMessage('mn-node', 'midnight:preview', 'hello midnight', '', undefined, undefined, mnVault);
+      assert.equal(result.signature.length, 192, 'midnight signature = pubkey(32)+sig(64) as hex');
+      assert.equal(result.transaction, undefined, 'a message seals no transaction');
+    } finally {
+      rmSync(mnVault, { recursive: true, force: true });
+    }
+  });
+
   // ---- Universal wallet lifecycle ----
 
-  it('creates a universal wallet with 15 accounts', () => {
+  it('creates a universal wallet with 16 accounts', () => {
     const wallet = createWallet('lifecycle-test', undefined, 12, vaultDir);
     assert.equal(wallet.name, 'lifecycle-test');
-    assert.equal(wallet.accounts.length, 15);
+    assert.equal(wallet.accounts.length, 16);
 
     const chainIds = wallet.accounts.map((a) => a.chainId);
     assert.ok(chainIds.some((c) => c.startsWith('eip155:')));
@@ -81,6 +110,7 @@ describe('@open-wallet-standard/core', () => {
     assert.ok(chainIds.some((c) => c.startsWith('nano:')));
     assert.ok(chainIds.some((c) => c.startsWith('near:')));
     assert.ok(chainIds.some((c) => c.startsWith('cip34:')));
+    assert.ok(chainIds.some((c) => c.startsWith('midnight:')));
 
     // List
     const wallets = listWallets(vaultDir);
@@ -114,7 +144,7 @@ describe('@open-wallet-standard/core', () => {
 
     const wallet = importWalletMnemonic('mn-import', phrase, undefined, undefined, vaultDir);
     assert.equal(wallet.name, 'mn-import');
-    assert.equal(wallet.accounts.length, 15);
+    assert.equal(wallet.accounts.length, 16);
 
     const evmAcct = wallet.accounts.find((a) => a.chainId.startsWith('eip155:'));
     assert.equal(evmAcct.address, expectedEvm);
@@ -317,6 +347,38 @@ describe('@open-wallet-standard/core', () => {
     );
     assert.ok(authSig.signature.length > 0);
     assert.ok(authSig.recoveryId === 0 || authSig.recoveryId === 1);
+
+    deleteWallet(wallet.id, vaultDir);
+  });
+
+  it('signs NEAR NEP-413 messages matching near-api-js', () => {
+    const seed = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
+    const wallet = importWalletPrivateKey('nep413-owner', seed, undefined, vaultDir, 'near');
+    const nonce = '42'.repeat(32);
+    const expected = 'c76b8fd211f7545b9d3fb863ad38d9bb7fdb31521eea65e13efcf67a48ccbaef0e54c64ae2dd4fd6b8f28dba6463468487ec846e3b1e252588dfbedf0a86a709';
+
+    const sig = signNep413Message(
+      wallet.id,
+      'near',
+      'Sign in to example.com',
+      nonce,
+      'example.com',
+      'https://example.com/callback',
+      undefined,
+      undefined,
+      vaultDir,
+    );
+    assert.equal(sig.signature, expected);
+    assert.equal(sig.recoveryId, undefined);
+
+    assert.throws(
+      () => signNep413Message(wallet.id, 'near', 'hi', '42'.repeat(31), 'example.com', null, undefined, undefined, vaultDir),
+      (err) => err.message.includes('exactly 32 bytes'),
+    );
+    assert.throws(
+      () => signNep413Message(wallet.id, 'solana', 'hi', nonce, 'example.com', null, undefined, undefined, vaultDir),
+      (err) => err.message.includes('only supported for NEAR chains'),
+    );
 
     deleteWallet(wallet.id, vaultDir);
   });
@@ -616,6 +678,44 @@ describe('@open-wallet-standard/core', () => {
 
     revokeApiKey(key.id, vaultDir);
     deletePolicy('test-exe-deny', vaultDir);
+    deleteWallet(wallet.id, vaultDir);
+  });
+
+  it('signs NEAR NEP-413 messages through the API-key path', () => {
+    const seed = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
+    const wallet = importWalletPrivateKey('nep413-agent', seed, undefined, vaultDir, 'near');
+
+    createPolicy(JSON.stringify({
+      id: 'test-near-mainnet-only',
+      name: 'NEAR Mainnet Only',
+      version: 1,
+      created_at: '2026-03-22T00:00:00Z',
+      rules: [
+        { type: 'allowed_chains', chain_ids: ['near:mainnet'] },
+      ],
+      action: 'deny',
+    }), vaultDir);
+    const key = createApiKey('nep413-agent', [wallet.id], ['test-near-mainnet-only'], '', null, vaultDir);
+
+    const sig = signNep413Message(
+      wallet.id, 'near', 'Sign in to example.com', '42'.repeat(32), 'example.com',
+      'https://example.com/callback', key.token, null, vaultDir,
+    );
+    assert.equal(
+      sig.signature,
+      'c76b8fd211f7545b9d3fb863ad38d9bb7fdb31521eea65e13efcf67a48ccbaef0e54c64ae2dd4fd6b8f28dba6463468487ec846e3b1e252588dfbedf0a86a709',
+    );
+
+    assert.throws(
+      () => signNep413Message(
+        wallet.id, 'near-testnet', 'Sign in to example.com', '42'.repeat(32), 'example.com',
+        null, key.token, null, vaultDir,
+      ),
+      (err) => err.message.includes('not in allowlist'),
+    );
+
+    revokeApiKey(key.id, vaultDir);
+    deletePolicy('test-near-mainnet-only', vaultDir);
     deleteWallet(wallet.id, vaultDir);
   });
 
