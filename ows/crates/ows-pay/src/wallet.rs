@@ -37,9 +37,7 @@ pub trait WalletAccess: Send + Sync {
     /// the request is retried (e.g. `"exact"` on `nano:mainnet`). Returns the
     /// transaction (block) hash.
     ///
-    /// Return [`PayErrorCode::UnsupportedChain`] only when nothing was
-    /// broadcast; the caller then tries the next payment option. The default
-    /// implementation supports no chain.
+    /// The default implementation supports no chain.
     fn send_native(&self, network: &str, to: &str, amount: &str) -> Result<String, PayError> {
         let _ = (to, amount);
         Err(PayError::new(

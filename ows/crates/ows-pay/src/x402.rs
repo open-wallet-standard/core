@@ -23,26 +23,11 @@ pub(crate) async fn handle_x402(
     resp_headers: &reqwest::header::HeaderMap,
     body_402: &str,
 ) -> Result<PayResult, PayError> {
-    let (x402_version, resource, mut requirements) = parse_requirements(resp_headers, body_402)?;
+    let (x402_version, resource, requirements) = parse_requirements(resp_headers, body_402)?;
+    let (req, network) = pick_payment_option(wallet, &requirements)?;
 
-    // Try offers in preference order. An offer the wallet cannot pay with
-    // (`UnsupportedChain`, returned before anything is signed or sent) drops
-    // its network and we fall back to the next payable one.
-    let mut skipped: Option<PayError> = None;
-    let (payload, payment_info) = loop {
-        let (req, network) = match pick_payment_option(wallet, &requirements) {
-            Ok(picked) => picked,
-            Err(err) => return Err(skipped.unwrap_or(err)),
-        };
-        match build_signed_payment(wallet, req, &network, x402_version, resource.clone()) {
-            Ok(built) => break built,
-            Err(err) if err.code == PayErrorCode::UnsupportedChain => {
-                requirements.retain(|r| resolve_network(&r.network) != network);
-                skipped = Some(err);
-            }
-            Err(err) => return Err(err),
-        }
-    };
+    let (payload, payment_info) =
+        build_signed_payment(wallet, req, &network, x402_version, resource)?;
 
     let payload_json = serde_json::to_string(&payload)?;
     let payload_b64 = B64.encode(payload_json.as_bytes());
@@ -311,14 +296,6 @@ fn parsed_amount(req: &PaymentRequirements) -> Option<u128> {
     req.amount.parse().ok()
 }
 
-/// Resolve to CAIP-2 if the server sent a human name.
-fn resolve_network(network: &str) -> String {
-    match ows_core::parse_chain(network) {
-        Ok(c) => c.chain_id.to_string(),
-        Err(_) => network.to_string(), // Already CAIP-2 (unknown to registry but namespace matched).
-    }
-}
-
 /// Pick the first payment option whose scheme we support and whose
 /// network the wallet supports. Returns the requirement and its
 /// resolved CAIP-2 network string.
@@ -349,7 +326,13 @@ fn pick_payment_option<'a>(
             continue;
         }
 
-        candidates.push((req, resolve_network(&req.network)));
+        // Resolve to CAIP-2 if the server sent a human name.
+        let network = match ows_core::parse_chain(&req.network) {
+            Ok(c) => c.chain_id.to_string(),
+            Err(_) => req.network.clone(), // Already CAIP-2 (unknown to registry but namespace matched).
+        };
+
+        candidates.push((req, network));
     }
 
     if let Some((_, first_network)) = candidates.first() {
@@ -571,28 +554,6 @@ mod tests {
     impl WalletAccess for MultiWallet {
         fn supported_chains(&self) -> Vec<ChainType> {
             vec![ChainType::Evm, ChainType::Solana]
-        }
-        fn account(&self, _network: &str) -> Result<crate::wallet::Account, PayError> {
-            Ok(crate::wallet::Account {
-                address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".into(),
-            })
-        }
-        fn sign_payload(
-            &self,
-            _scheme: &str,
-            _network: &str,
-            _payload: &str,
-        ) -> Result<String, PayError> {
-            Ok("0xdeadbeef".into())
-        }
-    }
-
-    /// Reports EVM and Nano accounts but keeps the default `send_native`,
-    /// like a wallet that holds a Nano address without a way to send.
-    struct EvmAndNanoAccountWallet;
-    impl WalletAccess for EvmAndNanoAccountWallet {
-        fn supported_chains(&self) -> Vec<ChainType> {
-            vec![ChainType::Evm, ChainType::Nano]
         }
         fn account(&self, _network: &str) -> Result<crate::wallet::Account, PayError> {
             Ok(crate::wallet::Account {
@@ -1302,86 +1263,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pay_falls_back_to_evm_when_first_offer_is_nano() {
-        let x402 = serde_json::json!({
-            "accepts": [
-                {
-                    "scheme": "exact",
-                    "network": "nano:mainnet",
-                    "amount": "1000000000000000000000000",
-                    "asset": "XNO",
-                    "payTo": "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"
-                },
-                {
-                    "scheme": "exact",
-                    "network": "eip155:8453",
-                    "amount": "5000",
-                    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-                    "payTo": "0xbase",
-                    "extra": {"name": "USD Coin", "version": "2"}
-                }
-            ]
-        });
-        let encoded = B64.encode(serde_json::to_string(&x402).unwrap().as_bytes());
-        let (url, rx, handle) = spawn_x402_flow_server("payment-required", encoded);
-
-        // Holds a Nano account but cannot send on Nano (default `send_native`).
-        let result = crate::pay(&EvmAndNanoAccountWallet, &url, "GET", None)
-            .await
-            .unwrap();
-        let retry_request = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        handle.join().unwrap();
-
-        assert_eq!(result.status, 200);
-        assert_eq!(result.payment.unwrap().network, "base");
-        match decode_payment_payload(&header_value(&retry_request, "payment-signature")) {
-            PaymentPayload::V2(v2) => {
-                assert_eq!(v2.accepted.network, "eip155:8453");
-                assert_eq!(v2.payload["authorization"]["to"], "0xbase");
-            }
-            PaymentPayload::V1(_) => panic!("expected v2 payload"),
-        }
-    }
-
-    #[tokio::test]
-    async fn pay_falls_back_to_evm_when_first_offer_is_solana() {
-        let x402 = serde_json::json!({
-            "accepts": [
-                {
-                    "scheme": "exact",
-                    "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
-                    "amount": "5000",
-                    "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-                    "payTo": "So11111111111111111111111111111111111111112"
-                },
-                {
-                    "scheme": "exact",
-                    "network": "base",
-                    "amount": "5000",
-                    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-                    "payTo": "0xbase",
-                    "extra": {"name": "USD Coin", "version": "2"}
-                }
-            ]
-        });
-        let encoded = B64.encode(serde_json::to_string(&x402).unwrap().as_bytes());
-        let (url, rx, handle) = spawn_x402_flow_server("x-payment-required", encoded);
-
-        let result = crate::pay(&MultiWallet, &url, "GET", None).await.unwrap();
-        let retry_request = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        handle.join().unwrap();
-
-        assert_eq!(result.status, 200);
-        match decode_payment_payload(&header_value(&retry_request, "X-PAYMENT")) {
-            PaymentPayload::V1(v1) => {
-                assert_eq!(v1.network, "base");
-                assert_eq!(v1.payload["authorization"]["to"], "0xbase");
-            }
-            PaymentPayload::V2(_) => panic!("expected v1 payload"),
-        }
-    }
-
-    #[tokio::test]
     async fn pay_nano_exact_sends_block_hash() {
         let x402 = serde_json::json!({
             "x402Version": 2,
@@ -1410,55 +1291,5 @@ mod tests {
             }
             PaymentPayload::V1(_) => panic!("expected v2 payload"),
         }
-    }
-
-    #[tokio::test]
-    async fn failed_nano_send_does_not_fall_back() {
-        // A send that may have reached the network must not be followed by
-        // a second payment on another chain.
-        let body = serde_json::json!({
-            "accepts": [
-                serde_json::to_value(nano_requirement()).unwrap(),
-                serde_json::to_value(base_requirement()).unwrap()
-            ]
-        })
-        .to_string();
-        let wallet = NanoWallet {
-            send_error: Some(PayErrorCode::SigningFailed),
-            ..Default::default()
-        };
-
-        // Port 9 (discard) is never contacted: the error happens before the retry.
-        let err = handle_x402(
-            &wallet,
-            "http://127.0.0.1:9/",
-            "GET",
-            None,
-            &HeaderMap::new(),
-            &body,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err.code, PayErrorCode::SigningFailed);
-    }
-
-    #[tokio::test]
-    async fn only_unbuildable_offers_reports_why() {
-        let mut sol = base_requirement();
-        sol.network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".into();
-        let body = serde_json::json!({ "accepts": [sol] }).to_string();
-
-        let err = handle_x402(
-            &SolanaWallet,
-            "http://127.0.0.1:9/",
-            "GET",
-            None,
-            &HeaderMap::new(),
-            &body,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
-        assert!(err.message.contains("solana:"), "{}", err.message);
     }
 }
