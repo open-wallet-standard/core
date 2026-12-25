@@ -1194,7 +1194,13 @@ pub fn resolve_rpc_url(
         return Ok(url.clone());
     }
 
-    // Fallback to namespace match
+    // Fallback to namespace match. Not for Nano: an unknown Nano network
+    // must not be sent to the mainnet RPC.
+    if chain_type == ChainType::Nano {
+        return Err(OwsLibError::InvalidInput(format!(
+            "no RPC URL configured for chain '{chain_id}'"
+        )));
+    }
     let namespace = chain_type.namespace();
     for (key, url) in &config.rpc {
         if key.starts_with(namespace) {
@@ -1588,6 +1594,12 @@ mod cardano_broadcast_tests {
 mod tests {
     use super::*;
     use ows_core::OwsError;
+
+    #[test]
+    fn resolve_rpc_url_unknown_nano_network_errors() {
+        assert!(resolve_rpc_url("nano:testnet", ChainType::Nano, None).is_err());
+        assert!(resolve_rpc_url("nano:mainnet", ChainType::Nano, None).is_ok());
+    }
 
     #[test]
     fn decode_tx_input_wraps_a_bare_midnight_offer_as_a_connector_request() {

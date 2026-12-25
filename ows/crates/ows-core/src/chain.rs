@@ -291,7 +291,9 @@ pub fn parse_chain(s: &str) -> Result<Chain, String> {
     // leaked to satisfy the 'static lifetime — acceptable since parse_chain is called
     // with a small, bounded set of user-supplied chain identifiers.
     if let Some((namespace, _reference)) = s.split_once(':') {
-        if let Some(ct) = ChainType::from_namespace(namespace) {
+        // Nano has one network: anything but `nano:mainnet` (matched above)
+        // is refused here rather than given the mainnet signer and RPC.
+        if let Some(ct) = ChainType::from_namespace(namespace).filter(|ct| *ct != ChainType::Nano) {
             let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
             return Ok(Chain {
                 name: leaked,
@@ -600,6 +602,23 @@ mod tests {
         let chain = parse_chain("eip155:42161").unwrap();
         assert_eq!(chain.name, "arbitrum");
         assert_eq!(chain.chain_type, ChainType::Evm);
+    }
+
+    #[test]
+    fn test_parse_chain_nano_only_mainnet() {
+        assert_eq!(parse_chain("nano").unwrap().chain_id, "nano:mainnet");
+        assert_eq!(
+            parse_chain("nano:mainnet").unwrap().chain_id,
+            "nano:mainnet"
+        );
+        for id in ["nano:testnet", "nano:", "nano:Mainnet", "nano:beta"] {
+            assert!(parse_chain(id).is_err(), "{id} must be refused");
+        }
+        // Other namespaces still accept unknown references.
+        assert_eq!(
+            parse_chain("eip155:84532").unwrap().chain_type,
+            ChainType::Evm
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::types::{
     PaymentPayloadV2, PaymentRequirements, Protocol, X402Response,
 };
 use crate::wallet::WalletAccess;
+use ows_core::ChainType;
 
 const HEADER_PAYMENT_REQUIRED: &str = "x-payment-required";
 const HEADER_PAYMENT_REQUIRED_V2: &str = "payment-required";
@@ -60,11 +61,42 @@ fn build_signed_payment(
     resource: Option<serde_json::Value>,
 ) -> Result<(PaymentPayload, PaymentInfo), PayError> {
     match req.scheme.as_str() {
-        "exact" => build_evm_exact(wallet, req, network, x402_version, resource),
+        "exact" => match chains::resolve_chain_type(network) {
+            Some(ChainType::Evm) => build_evm_exact(wallet, req, network, x402_version, resource),
+            Some(ChainType::Nano) => build_nano_exact(wallet, req, network, x402_version, resource),
+            _ => Err(PayError::new(
+                PayErrorCode::UnsupportedChain,
+                format!("\"exact\" payments are not supported on {network}"),
+            )),
+        },
         scheme => Err(PayError::new(
             PayErrorCode::ProtocolUnknown,
             format!("unsupported payment scheme: {scheme}"),
         )),
+    }
+}
+
+/// Wrap a scheme-specific payload in the v1 or v2 envelope.
+fn wrap_payload(
+    req: &PaymentRequirements,
+    x402_version: u32,
+    resource: Option<serde_json::Value>,
+    inner: serde_json::Value,
+) -> PaymentPayload {
+    if x402_version >= 2 {
+        PaymentPayload::V2(PaymentPayloadV2 {
+            x402_version,
+            accepted: req.clone(),
+            resource,
+            payload: inner,
+        })
+    } else {
+        PaymentPayload::V1(PaymentPayloadV1 {
+            x402_version,
+            scheme: req.scheme.clone(),
+            network: req.network.clone(),
+            payload: inner,
+        })
     }
 }
 
@@ -156,27 +188,49 @@ fn build_evm_exact(
     };
 
     let inner = serde_json::to_value(eip3009)?;
-    let payload = if x402_version >= 2 {
-        PaymentPayload::V2(PaymentPayloadV2 {
-            x402_version,
-            accepted: req.clone(),
-            resource,
-            payload: inner,
-        })
-    } else {
-        PaymentPayload::V1(PaymentPayloadV1 {
-            x402_version,
-            scheme: req.scheme.clone(),
-            network: req.network.clone(),
-            payload: inner,
-        })
-    };
+    let payload = wrap_payload(req, x402_version, resource, inner);
 
     let amount_display = crate::discovery::format_usdc(&req.amount);
     let payment_info = PaymentInfo {
         amount: amount_display,
         network: chains::display_name(network).to_string(),
         token: "USDC".to_string(),
+    };
+
+    Ok((payload, payment_info))
+}
+
+/// Build a Nano "exact" payment.
+///
+/// Nano has no transfer authorization to sign, so the wallet signs (and does
+/// not publish) a send block of `amount` raw (10^30 raw = 1 XNO) to `payTo`,
+/// and the payload carries it for the server to verify and publish:
+/// `{ "block": { "type": "state", ... } }`, as in the x402nano exact scheme
+/// (https://github.com/x402nano/schemes/blob/main/exact.md).
+fn build_nano_exact(
+    wallet: &dyn WalletAccess,
+    req: &PaymentRequirements,
+    network: &str,
+    x402_version: u32,
+    resource: Option<serde_json::Value>,
+) -> Result<(PaymentPayload, PaymentInfo), PayError> {
+    // Reject a bad amount before anything is sent.
+    if !matches!(parsed_amount(req), Some(raw) if raw > 0) {
+        return Err(PayError::new(
+            PayErrorCode::ProtocolMalformed,
+            format!("invalid nano amount: {:?}", req.amount),
+        ));
+    }
+
+    let block = wallet.sign_native_send(network, &req.pay_to, &req.amount)?;
+
+    let inner = serde_json::json!({ "block": block });
+    let payload = wrap_payload(req, x402_version, resource, inner);
+
+    let payment_info = PaymentInfo {
+        amount: crate::discovery::format_nano(&req.amount),
+        network: chains::display_name(network).to_string(),
+        token: "XNO".to_string(),
     };
 
     Ok((payload, payment_info))
@@ -515,6 +569,77 @@ mod tests {
             _payload: &str,
         ) -> Result<String, PayError> {
             Ok("0xdeadbeef".into())
+        }
+    }
+
+    const NANO_PAY_TO: &str = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3";
+
+    fn nano_block() -> serde_json::Value {
+        serde_json::json!({
+            "type": "state",
+            "account": "nano_1111111111111111111111111111111111111111111111111111hifc8npp",
+            "previous": "11".repeat(32),
+            "representative": NANO_PAY_TO,
+            "balance": "1",
+            "link": "22".repeat(32),
+            "link_as_account": NANO_PAY_TO,
+            "signature": "33".repeat(64),
+            "work": "0000000000000000"
+        })
+    }
+
+    /// EVM + Nano wallet whose `sign_native_send` records the call and returns
+    /// a fixed block, or fails with `send_error` if set.
+    #[derive(Default)]
+    struct NanoWallet {
+        sent: std::sync::Mutex<Vec<(String, String, String)>>,
+        send_error: Option<PayErrorCode>,
+    }
+    impl WalletAccess for NanoWallet {
+        fn supported_chains(&self) -> Vec<ChainType> {
+            vec![ChainType::Nano, ChainType::Evm]
+        }
+        fn account(&self, _network: &str) -> Result<crate::wallet::Account, PayError> {
+            Ok(crate::wallet::Account {
+                address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".into(),
+            })
+        }
+        fn sign_payload(
+            &self,
+            _scheme: &str,
+            _network: &str,
+            _payload: &str,
+        ) -> Result<String, PayError> {
+            Ok("0xdeadbeef".into())
+        }
+        fn sign_native_send(
+            &self,
+            network: &str,
+            to: &str,
+            amount: &str,
+        ) -> Result<serde_json::Value, PayError> {
+            if let Some(code) = self.send_error {
+                return Err(PayError::new(code, "send failed"));
+            }
+            self.sent
+                .lock()
+                .unwrap()
+                .push((network.into(), to.into(), amount.into()));
+            Ok(nano_block())
+        }
+    }
+
+    fn nano_requirement() -> PaymentRequirements {
+        PaymentRequirements {
+            scheme: "exact".into(),
+            network: "nano:mainnet".into(),
+            amount: "1000000000000000000000000000".into(), // 0.001 XNO
+            asset: "XNO".into(),
+            pay_to: NANO_PAY_TO.into(),
+            max_timeout_seconds: 60,
+            extra: serde_json::Value::Null,
+            description: None,
+            resource: None,
         }
     }
 
@@ -962,6 +1087,97 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // build_nano_exact
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn build_nano_exact_signs_and_carries_block() {
+        let wallet = NanoWallet::default();
+        let req = nano_requirement();
+        let (payload, info) = build_nano_exact(&wallet, &req, "nano:mainnet", 1, None).unwrap();
+
+        assert_eq!(
+            *wallet.sent.lock().unwrap(),
+            vec![(
+                "nano:mainnet".to_string(),
+                NANO_PAY_TO.to_string(),
+                "1000000000000000000000000000".to_string()
+            )]
+        );
+        let v1 = match &payload {
+            PaymentPayload::V1(p) => p,
+            PaymentPayload::V2(_) => panic!("expected V1"),
+        };
+        assert_eq!(v1.scheme, "exact");
+        assert_eq!(v1.network, "nano:mainnet");
+        assert_eq!(v1.payload, serde_json::json!({ "block": nano_block() }));
+        assert!(v1.payload.get("blockHash").is_none());
+        assert_eq!(info.amount, "0.001 XNO");
+        assert_eq!(info.network, "nano");
+        assert_eq!(info.token, "XNO");
+    }
+
+    #[test]
+    fn build_nano_exact_v2_payload() {
+        let req = nano_requirement();
+        let (payload, _) =
+            build_nano_exact(&NanoWallet::default(), &req, "nano:mainnet", 2, None).unwrap();
+        let encoded = serde_json::to_value(payload).unwrap();
+        assert_eq!(encoded["x402Version"], 2);
+        assert_eq!(encoded["accepted"]["network"], "nano:mainnet");
+        assert_eq!(encoded["accepted"]["payTo"], NANO_PAY_TO);
+        assert_eq!(encoded["payload"]["block"], nano_block());
+    }
+
+    #[test]
+    fn build_nano_exact_rejects_bad_amount_without_sending() {
+        let wallet = NanoWallet::default();
+        for amount in ["0", "", "1.5", "-1"] {
+            let mut req = nano_requirement();
+            req.amount = amount.into();
+            let err = build_nano_exact(&wallet, &req, "nano:mainnet", 1, None).unwrap_err();
+            assert_eq!(err.code, PayErrorCode::ProtocolMalformed);
+        }
+        assert!(wallet.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_nano_network_is_never_sent() {
+        let wallet = NanoWallet::default();
+        let mut req = nano_requirement();
+        req.network = "nano:testnet".into();
+        let err = build_signed_payment(&wallet, &req, &req.network, 1, None).unwrap_err();
+        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+        assert!(wallet.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pick_skips_unknown_nano_network() {
+        let mut nano = nano_requirement();
+        nano.network = "nano:testnet".into();
+        let reqs = vec![nano, base_requirement()];
+        let (picked, network) = pick_payment_option(&NanoWallet::default(), &reqs).unwrap();
+        assert_eq!(picked.network, base_requirement().network);
+        assert_eq!(network, "eip155:8453");
+    }
+
+    #[test]
+    fn build_signed_payment_unsupported_exact_chain() {
+        let mut req = base_requirement();
+        req.network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".into();
+        let err = build_signed_payment(&SolanaWallet, &req, &req.network, 1, None).unwrap_err();
+        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+    }
+
+    #[test]
+    fn default_sign_native_send_is_unsupported() {
+        let err = EvmWallet
+            .sign_native_send("nano:mainnet", NANO_PAY_TO, "1")
+            .unwrap_err();
+        assert_eq!(err.code, PayErrorCode::UnsupportedChain);
+    }
+
+    // -----------------------------------------------------------------------
     // parse → pick roundtrip
     // -----------------------------------------------------------------------
 
@@ -1080,6 +1296,38 @@ mod tests {
                 );
             }
             PaymentPayload::V1(_) => panic!("expected v2 payload for payment-required flow"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pay_nano_exact_sends_signed_block() {
+        let x402 = serde_json::json!({
+            "x402Version": 2,
+            "accepts": [
+                serde_json::to_value(nano_requirement()).unwrap(),
+                serde_json::to_value(base_requirement()).unwrap()
+            ]
+        });
+        let encoded = B64.encode(serde_json::to_string(&x402).unwrap().as_bytes());
+        let (url, rx, handle) = spawn_x402_flow_server("payment-required", encoded);
+
+        let wallet = NanoWallet::default();
+        let result = crate::pay(&wallet, &url, "GET", None).await.unwrap();
+        let retry_request = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(result.status, 200);
+        let payment = result.payment.unwrap();
+        assert_eq!(payment.token, "XNO");
+        assert_eq!(payment.amount, "0.001 XNO");
+        assert_eq!(wallet.sent.lock().unwrap().len(), 1);
+        match decode_payment_payload(&header_value(&retry_request, "payment-signature")) {
+            PaymentPayload::V2(v2) => {
+                assert_eq!(v2.accepted.network, "nano:mainnet");
+                assert_eq!(v2.payload["block"], nano_block());
+                assert!(v2.payload.get("blockHash").is_none());
+            }
+            PaymentPayload::V1(_) => panic!("expected v2 payload"),
         }
     }
 }
