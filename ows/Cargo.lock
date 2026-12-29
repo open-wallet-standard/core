@@ -4355,6 +4355,7 @@ name = "ows-lib"
 version = "1.4.6"
 dependencies = [
  "base64 0.22.1",
+ "blake2",
  "bs58",
  "chrono",
  "ed25519-bip32",
