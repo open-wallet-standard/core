@@ -178,3 +178,58 @@ fn requires_explicit_inputs_and_rejects_invalid_authorizations() {
     }
     assert!(!home.path().join(".ows/logs/audit.jsonl").exists());
 }
+
+#[test]
+fn accepts_piped_evm_envelopes_without_echoing_bad_input() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join(".ows");
+    ows_lib::create_wallet("test", None, None, Some(&vault)).unwrap();
+    let run = |action: &str, text: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ows"))
+            .env_clear()
+            .env("HOME", home.path())
+            .args([
+                "sign", action, "--chain", "ethereum", "--wallet", "test", "--tx", "-", "--json",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let tx = format!(
+        "0x04f83c01800102830186a094{}8080c0dbda0194{}01800102",
+        "11".repeat(20),
+        "22".repeat(20)
+    );
+    let signed = run("tx", &format!("{tx}\n"));
+    assert!(signed.status.success());
+    let result: Value = serde_json::from_slice(&signed.stdout).unwrap();
+    assert_eq!(
+        result["signature"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("0x")
+            .len(),
+        130
+    );
+    for op in ["tx", "send-tx"] {
+        for invalid in ["", "0x123", "invalid-envelope", "0xc0\n0xff"] {
+            let out = run(op, invalid);
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr)
+                .contains("expected one hex-encoded transaction"));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("invalid-envelope"));
+        }
+    }
+}

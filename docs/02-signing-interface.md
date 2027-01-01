@@ -164,6 +164,12 @@ unsigned type-4 envelope. Use `ows sign tx` to sign it or `ows sign send-tx` to 
 and submit it. The outer chain ID must match the selected chain. The envelope requires
 a destination and a nonempty authorization list.
 
+Because the unsigned outer transaction already contains signed authorizations,
+prefer `--tx -` on both EVM transaction commands. It reads one hex-encoded
+envelope from non-interactive stdin (up to 2 MiB including the optional `0x`
+prefix and line ending). Keep authorization data out of arguments and logs.
+The input stream is for transaction data only, never for credentials.
+
 Verify the receipt **and** the authority's code and nonce. An invalid authorization
 can be skipped, and a reverting call does not roll back a processed delegation.
 To clear a delegation, sign a fresh authorization for the zero address and include

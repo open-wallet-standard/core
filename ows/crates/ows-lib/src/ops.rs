@@ -1513,19 +1513,38 @@ fn broadcast_nano(rpc_url: &str, signed_bytes: &[u8]) -> Result<String, OwsLibEr
 }
 
 fn curl_post_json(url: &str, body: &str) -> Result<String, OwsLibError> {
-    let output = Command::new("curl")
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Keep the signed envelope off the command line, including when curl
+    // submits an EIP-7702 transaction on behalf of the CLI.
+    let mut child = Command::new("curl")
         .args([
             "-fsSL",
             "-X",
             "POST",
             "-H",
             "Content-Type: application/json",
-            "-d",
-            body,
+            "--data-binary",
+            "@-",
+            "--",
             url,
         ])
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| OwsLibError::BroadcastFailed(format!("failed to run curl: {e}")))?;
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(body.as_bytes());
+    // Close stdin before waiting and always reap the child, even on a broken pipe.
+    let output = child
+        .wait_with_output()
+        .map_err(|e| OwsLibError::BroadcastFailed(format!("failed to wait for curl: {e}")))?;
+    written.map_err(|e| OwsLibError::BroadcastFailed(format!("failed to write to curl: {e}")))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

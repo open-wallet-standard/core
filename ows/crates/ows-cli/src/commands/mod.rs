@@ -17,8 +17,41 @@ pub mod wallet;
 use crate::CliError;
 use ows_signer::process_hardening::clear_env_var;
 use ows_signer::SecretBytes;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use zeroize::Zeroizing;
+
+/// Type-4 envelopes can already contain usable authorizations. Allow the
+/// caller to pipe hex instead of exposing it in process arguments.
+pub fn tx_input(chain: &str, value: String) -> Result<Zeroizing<String>, CliError> {
+    if value != "-" {
+        return Ok(Zeroizing::new(value));
+    }
+    let stdin = io::stdin();
+    if crate::parse_chain(chain)?.chain_type != ows_core::ChainType::Evm || stdin.is_terminal() {
+        return Err(CliError::InvalidArgs(
+            "--tx - requires piped EVM transaction hex".into(),
+        ));
+    }
+    // Limit the encoded input, including an optional prefix and line ending.
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut input = Zeroizing::new(String::new());
+    stdin.lock().take(LIMIT + 1).read_to_string(&mut input)?;
+    if input.len() as u64 > LIMIT {
+        return Err(CliError::InvalidArgs(
+            "transaction input exceeds 2 MiB".into(),
+        ));
+    }
+    let end = input.trim_end().len();
+    input.truncate(end);
+    let hex = input.strip_prefix("0x").unwrap_or(&input);
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(CliError::InvalidArgs(
+            "expected one hex-encoded transaction on stdin".into(),
+        ));
+    }
+    Ok(input)
+}
 
 /// Read mnemonic from OWS_MNEMONIC env var (or LWS_MNEMONIC fallback) or stdin.
 pub fn read_mnemonic() -> Result<Zeroizing<String>, CliError> {

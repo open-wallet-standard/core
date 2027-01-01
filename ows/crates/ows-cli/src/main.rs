@@ -192,7 +192,7 @@ enum SignCommands {
         /// Wallet name or ID (uses stored encrypted mnemonic)
         #[arg(long, env = "OWS_WALLET")]
         wallet: String,
-        /// Hex transaction bytes; for Midnight also a swapoffer bech32 (MIP-0005) offer or a DApp Connector request JSON
+        /// Hex transaction bytes (EVM: use - for piped hex). Midnight also accepts a swapoffer bech32 (MIP-0005) offer or a DApp Connector request JSON
         #[arg(long)]
         tx: String,
         /// Account index (default: 0, or the wallet's stored account on Midnight)
@@ -210,7 +210,7 @@ enum SignCommands {
         /// Wallet name or ID (uses stored encrypted mnemonic)
         #[arg(long, env = "OWS_WALLET")]
         wallet: String,
-        /// Hex transaction bytes; for Midnight also a swapoffer bech32 (MIP-0005) offer or a DApp Connector request JSON
+        /// Hex transaction bytes (EVM: use - for piped hex). Midnight also accepts a swapoffer bech32 (MIP-0005) offer or a DApp Connector request JSON
         #[arg(long)]
         tx: String,
         /// Account index (default: 0, or the wallet's stored account on Midnight)
@@ -478,7 +478,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 tx,
                 index,
                 json,
-            } => commands::sign_transaction::run(&chain, &wallet, &tx, index, json),
+            } => commands::sign_transaction::run(
+                &chain,
+                &wallet,
+                &commands::tx_input(&chain, tx)?,
+                index,
+                json,
+            ),
             SignCommands::SendTx {
                 chain,
                 wallet,
@@ -489,7 +495,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             } => commands::send_transaction::run(
                 &chain,
                 &wallet,
-                &tx,
+                &commands::tx_input(&chain, tx)?,
                 index,
                 json,
                 rpc_url.as_deref(),
