@@ -138,6 +138,20 @@ impl EvmSigner {
         })
     }
 
+    /// Validate an unsigned type-0x04 envelope against the requested EIP-155 chain.
+    /// Checks encoding and signature fields. The caller must still verify the
+    /// intended authorities, delegates and current account nonces.
+    pub fn validate_eip7702_transaction(
+        &self,
+        tx_bytes: &[u8],
+        chain_id: &str,
+    ) -> Result<(), SignerError> {
+        let chain = Self::parse_quantity_bytes(chain_id, "chain_id", 32)?;
+        crate::rlp::eip7702_fields(tx_bytes, Some(&chain))
+            .map(|_| ())
+            .map_err(|e| SignerError::InvalidTransaction(e.into()))
+    }
+
     /// Build the EIP-7702 authorization preimage: `0x05 || rlp([chain_id, address, nonce])`.
     pub fn authorization_payload(
         &self,
@@ -261,6 +275,10 @@ impl ChainSigner for EvmSigner {
         private_key: &[u8],
         tx_bytes: &[u8],
     ) -> Result<SignOutput, SignerError> {
+        if tx_bytes.first() == Some(&0x04) {
+            crate::rlp::eip7702_fields(tx_bytes, None)
+                .map_err(|e| SignerError::InvalidTransaction(e.into()))?;
+        }
         // EVM transaction signing: keccak256 hash of the unsigned tx envelope
         let hash = Keccak256::digest(tx_bytes);
         self.sign(private_key, &hash)
@@ -553,6 +571,12 @@ mod tests {
         let addr1 = signer.derive_address(&privkey).unwrap();
         let addr2 = signer.derive_address(&privkey).unwrap();
         assert_eq!(addr1, addr2);
+    }
+
+    #[test]
+    fn test_eip7702_malformed_transaction_rejected_before_key_parsing() {
+        let error = EvmSigner.sign_transaction(&[], &[4, 0xc0]).unwrap_err();
+        assert!(matches!(error, SignerError::InvalidTransaction(_)));
     }
 
     #[test]

@@ -225,6 +225,17 @@ pub fn log_transaction_signed(wallet_id: &str, chain_id: &str, actor: &Actor, ou
     );
 }
 
+/// Trace an EIP-7702 signing decision without storing the signature or credential.
+pub fn log_authorization_signed(wallet_id: &str, chain_id: &str, actor: &Actor, outcome: &Outcome) {
+    log_wallet_event(
+        wallet_id,
+        "sign_authorization",
+        Some(chain_id),
+        None,
+        Some(format!("actor={}, {}", actor.as_str(), outcome.describe())),
+    );
+}
+
 /// Convenience: log an account key unsealed to read balances. A read signs nothing, but under a token
 /// the key is released by a policy decision, so the read and any denial are traced like a signing.
 pub fn log_balance_read(wallet_id: &str, chain_id: &str, actor: &Actor, outcome: &Outcome) {

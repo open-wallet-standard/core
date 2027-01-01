@@ -669,8 +669,26 @@ pub fn decode_tx_input(chain: &ows_core::Chain, tx_input: &str) -> Result<Vec<u8
         return Ok(request.into_bytes());
     }
     let clean = tx_input.strip_prefix("0x").unwrap_or(tx_input);
-    hex::decode(clean)
-        .map_err(|e| OwsLibError::InvalidInput(format!("invalid hex transaction: {e}")))
+    let bytes = hex::decode(clean)
+        .map_err(|e| OwsLibError::InvalidInput(format!("invalid hex transaction: {e}")))?;
+    validate_eip7702_input(chain, &bytes)?;
+    Ok(bytes)
+}
+
+/// A type-4 transaction carries its own chain ID. Check it against the
+/// selected policy/RPC chain before resolving a key. Non-EVM payloads may
+/// start with the same byte and must remain opaque here.
+pub(crate) fn validate_eip7702_input(
+    chain: &ows_core::Chain,
+    bytes: &[u8],
+) -> Result<(), OwsLibError> {
+    if chain.chain_type == ChainType::Evm && bytes.first() == Some(&0x04) {
+        let id = chain
+            .evm_chain_reference()
+            .map_err(OwsLibError::InvalidInput)?;
+        ows_signer::chains::EvmSigner.validate_eip7702_transaction(bytes, id)?;
+    }
+    Ok(())
 }
 
 /// Second, key-aware step of preparing a signable transaction. A no-op for every chain except
@@ -1128,6 +1146,8 @@ fn sign_encode_and_broadcast_in(
     vault_path: Option<&Path>,
 ) -> Result<SendResult, OwsLibError> {
     let chain = parse_chain(chain)?;
+    // Direct callers can provide bytes without going through decode_tx_input.
+    validate_eip7702_input(&chain, tx_bytes)?;
     let signer = signer_for_chain(&chain)?;
 
     // 1. Extract signable portion (strips signature-slot headers for Solana; no-op for others)
@@ -1493,19 +1513,38 @@ fn broadcast_nano(rpc_url: &str, signed_bytes: &[u8]) -> Result<String, OwsLibEr
 }
 
 fn curl_post_json(url: &str, body: &str) -> Result<String, OwsLibError> {
-    let output = Command::new("curl")
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Keep the signed envelope off the command line, including when curl
+    // submits an EIP-7702 transaction on behalf of the CLI.
+    let mut child = Command::new("curl")
         .args([
             "-fsSL",
             "-X",
             "POST",
             "-H",
             "Content-Type: application/json",
-            "-d",
-            body,
+            "--data-binary",
+            "@-",
+            "--",
             url,
         ])
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| OwsLibError::BroadcastFailed(format!("failed to run curl: {e}")))?;
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(body.as_bytes());
+    // Close stdin before waiting and always reap the child, even on a broken pipe.
+    let output = child
+        .wait_with_output()
+        .map_err(|e| OwsLibError::BroadcastFailed(format!("failed to wait for curl: {e}")))?;
+    written.map_err(|e| OwsLibError::BroadcastFailed(format!("failed to write to curl: {e}")))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1588,6 +1627,32 @@ mod cardano_broadcast_tests {
 mod tests {
     use super::*;
     use ows_core::OwsError;
+
+    #[test]
+    fn eip7702_checks_the_selected_chain_before_signing() {
+        // Structural fixture: Ethereum, two distinct addresses, one authorization.
+        let input = format!(
+            "0x04f83c01800102830186a094{}8080c0dbda0194{}01800102",
+            "11".repeat(20),
+            "22".repeat(20)
+        );
+        let eth = parse_chain("ethereum").unwrap();
+        let bytes = decode_tx_input(&eth, &input).unwrap();
+        assert_eq!(hex::encode(&bytes), &input[2..]);
+        let other = parse_chain("base").unwrap();
+        assert!(decode_tx_input(&other, &input).is_err());
+        // The byte-oriented API must reject this before signing or using RPC.
+        let err = sign_encode_and_broadcast(&[], "base", &bytes, None).unwrap_err();
+        assert!(matches!(
+            err,
+            OwsLibError::Signer(ows_signer::SignerError::InvalidTransaction(_))
+        ));
+        assert!(decode_tx_input(&eth, "04c0").is_err());
+        assert_eq!(
+            decode_tx_input(&parse_chain("solana").unwrap(), "04c0").unwrap(),
+            [4, 192]
+        );
+    }
 
     #[test]
     fn decode_tx_input_wraps_a_bare_midnight_offer_as_a_connector_request() {

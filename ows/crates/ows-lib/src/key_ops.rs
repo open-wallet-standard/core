@@ -87,6 +87,7 @@ pub fn sign_with_api_key(
     index: Option<u32>,
     vault_path: Option<&Path>,
 ) -> Result<crate::types::SignResult, OwsLibError> {
+    crate::ops::validate_eip7702_input(chain, tx_bytes)?;
     let (key_file, wallet) = load_authorized_wallet(token, wallet_name_or_id, vault_path)?;
     let wallet_id = wallet.id.clone();
 
