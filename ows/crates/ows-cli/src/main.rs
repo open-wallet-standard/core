@@ -23,7 +23,7 @@ enum Commands {
         #[command(subcommand)]
         subcommand: WalletCommands,
     },
-    /// Sign messages and transactions
+    /// Sign messages, authorizations and transactions
     Sign {
         #[command(subcommand)]
         subcommand: SignCommands,
@@ -136,6 +136,27 @@ enum WalletCommands {
 
 #[derive(Subcommand)]
 enum SignCommands {
+    /// Sign an EIP-7702 delegation or revocation without broadcasting
+    Authorization {
+        /// Specific EVM chain name, CAIP-2 ID or nonzero decimal chain ID
+        #[arg(long, value_parser = commands::sign_authorization::parse_chain)]
+        chain: ows_core::Chain,
+        /// Wallet name or ID of the authorizing account
+        #[arg(long)]
+        wallet: String,
+        /// Delegate contract address (20 bytes). Use the zero address to revoke
+        #[arg(long)]
+        address: String,
+        /// Authorization nonce in decimal or 0x hex. For a self-sent transaction use its nonce + 1
+        #[arg(long, value_parser = commands::sign_authorization::parse_nonce)]
+        nonce: u64,
+        /// Account index (default: 0)
+        #[arg(long)]
+        index: Option<u32>,
+        /// Output structured JSON instead of raw hex
+        #[arg(long)]
+        json: bool,
+    },
     /// Sign a message with chain-specific formatting (EIP-191, Bitcoin message signing, etc.)
     Message {
         /// Chain name (ethereum, base, arbitrum, solana, ...), CAIP-2 ID (eip155:8453), or EVM chain ID (8453)
@@ -424,6 +445,14 @@ fn run(cli: Cli) -> Result<(), CliError> {
             WalletCommands::Info => commands::info::run(),
         },
         Commands::Sign { subcommand } => match subcommand {
+            SignCommands::Authorization {
+                chain,
+                wallet,
+                address,
+                nonce,
+                index,
+                json,
+            } => commands::sign_authorization::run(&chain, &wallet, &address, nonce, index, json),
             SignCommands::Message {
                 chain,
                 wallet,

@@ -145,6 +145,30 @@ interface SignAuthorizationRequest {
 
 This operation signs `keccak256(0x05 || rlp([eip155_chain_id(chainId), address, nonce]))`. The selected EVM `chainId` chooses the wallet account, policy context, and the EIP-155 chain ID encoded into the EIP-7702 tuple itself. If a caller needs a nonstandard tuple, such as wildcard chain ID `0`, it should precompute the digest and call `signHash` directly.
 
+#### CLI workflow
+
+`ows sign authorization --help` shows the required wallet, chain, delegate address and
+authorization nonce. The optional `--index` selects the authorizing account. Use an
+explicit EVM network or a positive decimal chain ID. The command rejects the generic
+`evm` alias and wildcard chain ID zero. It outputs a signature, or a JSON result with
+`--json`, and never broadcasts.
+
+An authorization delegates control of the account to code at the specified address.
+Verify the delegate code and its permissions before signing. The authorization does
+not bind the outer sender, calldata or value. Treat unused signatures as sensitive.
+
+For a single authorization where the sender is also the authority, use the outer
+transaction nonce plus one. For another authority, use that account's nonce at the
+time the tuple is processed. Include the signed tuple in the authorization list of an
+unsigned type-4 envelope. Use `ows sign tx` to sign it or `ows sign send-tx` to sign
+and submit it. The outer chain ID must match the selected chain. The envelope requires
+a destination and a nonempty authorization list.
+
+Verify the receipt **and** the authority's code and nonce. An invalid authorization
+can be skipped, and a reverting call does not roll back a processed delegation.
+To clear a delegation, sign a fresh authorization for the zero address and include
+it in another type-4 transaction. Confirm that the authority's code is empty afterward.
+
 ### `signNep413Message(request: SignNep413MessageRequest): Promise<SignMessageResult>`
 
 Signs a NEAR [NEP-413](https://github.com/near/NEPs/blob/master/neps/nep-0413.md) off-chain message, the format NEAR wallets use for authentication.

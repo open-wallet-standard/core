@@ -28,7 +28,9 @@ cargo build --workspace --release
 | `ows wallet list` | List all wallets in the vault |
 | `ows wallet info` | Show vault path and supported chains |
 | `ows sign message` | Sign a message with chain-specific formatting |
+| `ows sign authorization` | Sign an EIP-7702 delegation or revocation for a specific EVM chain |
 | `ows sign tx` | Sign a raw transaction |
+| `ows sign send-tx` | Sign and broadcast a transaction, including EIP-7702 type 4 |
 | `ows pay request` | Make a paid request to an x402-enabled API endpoint |
 | `ows pay discover` | Discover x402-enabled services |
 | `ows fund deposit` | Create a MoonPay deposit to fund a wallet with USDC |

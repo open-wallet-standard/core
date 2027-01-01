@@ -43,9 +43,9 @@ pub fn run(
 
     // Owner mode: resolve key directly (existing behavior)
     let chain = parse_chain(chain_str)?;
+    let tx_bytes = ows_lib::decode_tx_input(&chain, tx_hex)?;
     let key = super::resolve_signing_key(wallet_name, chain.chain_type, index)?;
 
-    let tx_bytes = ows_lib::decode_tx_input(&chain, tx_hex)?;
     // Owner mode: full authority, no policy gate.
     let signable_tx = ows_lib::prepare_signable_tx(&chain, tx_bytes, &key, |_| Ok(()), None)?;
 

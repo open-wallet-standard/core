@@ -7,6 +7,7 @@ pub mod key;
 pub mod pay;
 pub mod policy;
 pub mod send_transaction;
+pub mod sign_authorization;
 pub mod sign_message;
 pub mod sign_transaction;
 pub mod uninstall;
